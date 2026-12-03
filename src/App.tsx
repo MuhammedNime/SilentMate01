@@ -95,7 +95,24 @@ export default function App() {
   // Hydrate IndexedDB & initialize native Android shell on boot
   useEffect(() => {
     initAndroidShell().catch(() => {});
-    loadAppSettings().then((loaded) => setAppSettings(loaded));
+    loadAppSettings().then((loaded) => {
+      setAppSettings(loaded);
+      setVideoSettings((prev) => ({
+        ...prev,
+        ...(loaded.defaultChannelWatermark?.trim()
+          ? { channelWatermark: loaded.defaultChannelWatermark.trim() }
+          : {}),
+        ...(loaded.defaultYoutubeSubscribePrompt !== undefined
+          ? { youtubeSubscribePrompt: loaded.defaultYoutubeSubscribePrompt }
+          : {}),
+        ...(loaded.defaultYoutubeSubscribeText?.trim()
+          ? { youtubeSubscribeText: loaded.defaultYoutubeSubscribeText.trim() }
+          : {}),
+        ...(loaded.defaultShowMoveHistoryRibbon !== undefined
+          ? { showMoveHistoryRibbon: loaded.defaultShowMoveHistoryRibbon }
+          : {}),
+      }));
+    });
     getAllProjects().then((list) => setProjects(list));
     getAllSavedGames().then((list) => setSavedGames(list));
   }, []);
@@ -171,6 +188,18 @@ export default function App() {
         isDifferentGame || !base.blackAvatarUrl ? blackMatched : base.blackAvatarUrl,
       playlist: undefined,
       moveAnnotations: isDifferentGame ? {} : base.moveAnnotations,
+      ...(appSettings.defaultChannelWatermark?.trim()
+        ? { channelWatermark: appSettings.defaultChannelWatermark.trim() }
+        : {}),
+      ...(appSettings.defaultYoutubeSubscribePrompt !== undefined
+        ? { youtubeSubscribePrompt: appSettings.defaultYoutubeSubscribePrompt }
+        : {}),
+      ...(appSettings.defaultYoutubeSubscribeText?.trim()
+        ? { youtubeSubscribeText: appSettings.defaultYoutubeSubscribeText.trim() }
+        : {}),
+      ...(appSettings.defaultShowMoveHistoryRibbon !== undefined
+        ? { showMoveHistoryRibbon: appSettings.defaultShowMoveHistoryRibbon }
+        : {}),
     });
     setNav('studio');
   };
@@ -196,6 +225,15 @@ export default function App() {
         chapterNote: `${g.headers.Event} · ${g.result}`,
       })),
       moveAnnotations: {},
+      ...(appSettings.defaultChannelWatermark?.trim()
+        ? { channelWatermark: appSettings.defaultChannelWatermark.trim() }
+        : {}),
+      ...(appSettings.defaultYoutubeSubscribePrompt !== undefined
+        ? { youtubeSubscribePrompt: appSettings.defaultYoutubeSubscribePrompt }
+        : {}),
+      ...(appSettings.defaultYoutubeSubscribeText?.trim()
+        ? { youtubeSubscribeText: appSettings.defaultYoutubeSubscribeText.trim() }
+        : {}),
     });
     setNav('studio');
   };

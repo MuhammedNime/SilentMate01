@@ -449,6 +449,18 @@ export interface AppSettings {
   stockfishMultiPv: number;
   encoderPreference: EncoderPreference;
   hapticsEnabled?: boolean;
+  defaultChannelWatermark?: string;
+  defaultYoutubeSubscribePrompt?: boolean;
+  defaultYoutubeSubscribeText?: string;
+  defaultShowMoveHistoryRibbon?: boolean;
+}
+
+export interface YoutubeSeoPackage {
+  titles: string[];
+  description: string;
+  chaptersText: string;
+  tags: string;
+  source: 'gemini' | 'smart';
 }
 
 export interface RenderProgress {

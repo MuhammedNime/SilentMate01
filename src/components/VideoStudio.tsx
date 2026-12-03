@@ -5,9 +5,12 @@ import {
   ArrowUp,
   Bookmark,
   Camera,
+  Check,
   CheckCircle2,
+  Copy,
   Cpu,
   Download,
+  FileText,
   Film,
   Flame,
   FlipVertical2,
@@ -87,6 +90,12 @@ import {
 import { generateThumbnailDataUrl } from '../services/thumbnailService';
 import { generateChessVideoMp4 } from '../services/videoEncoderService';
 import {
+  buildSmartYoutubeSeoPackage,
+  buildSubtitleSrt,
+  buildSubtitleVtt,
+  generateAiYoutubeSeoPackage,
+} from '../services/youtubeExportService';
+import {
   computeTimeline,
   preloadVideoAssets,
   renderVideoFrame,
@@ -115,6 +124,7 @@ import type {
   VideoSettings,
   VideoSquareHighlight,
   VideoTemplateId,
+  YoutubeSeoPackage,
 } from '../types/chess';
 
 interface VideoStudioProps {
@@ -200,6 +210,10 @@ export const VideoStudio: React.FC<VideoStudioProps> = ({
   const [presetNameInput, setPresetNameInput] = useState('');
   const [generatedThumbUrl, setGeneratedThumbUrl] = useState<string | null>(null);
   const [generatingThumb, setGeneratingThumb] = useState(false);
+  const [thumbHeadline, setThumbHeadline] = useState('');
+  const [youtubeSeo, setYoutubeSeo] = useState<YoutubeSeoPackage | null>(null);
+  const [generatingSeo, setGeneratingSeo] = useState(false);
+  const [copiedField, setCopiedField] = useState<string | null>(null);
 
   // Quick game import state inside studio
   const [pgnInput, setPgnInput] = useState(game.pgn);
@@ -1035,11 +1049,54 @@ export const VideoStudio: React.FC<VideoStudioProps> = ({
       const primaryGame = timeline.chapters[0]?.game || game;
       const url = await generateThumbnailDataUrl(primaryGame, settings, lang, {
         highlightPly: selectedEditPly || undefined,
+        headline: thumbHeadline.trim() || undefined,
         aspect: settings.aspectRatio === '9:16' ? '9:16' : '16:9',
       });
       setGeneratedThumbUrl(url);
     } finally {
       setGeneratingThumb(false);
+    }
+  };
+
+  const handleCopyText = async (fieldId: string, value: string) => {
+    try {
+      await navigator.clipboard.writeText(value);
+      setCopiedField(fieldId);
+      setTimeout(() => {
+        setCopiedField((prev) => (prev === fieldId ? null : prev));
+      }, 1800);
+    } catch {
+      // Ignore clipboard permission errors
+    }
+  };
+
+  const handleDownloadSubtitleFile = (format: 'srt' | 'vtt') => {
+    const content =
+      format === 'srt'
+        ? buildSubtitleSrt(game, settings, lang)
+        : buildSubtitleVtt(game, settings, lang);
+    const blob = new Blob([content], { type: 'text/plain;charset=utf-8' });
+    const url = URL.createObjectURL(blob);
+    const a = document.createElement('a');
+    const safeName = (settings.videoTitle || 'silentmate_subtitles').replace(/[^a-zA-Z0-9\u0600-\u06FF_-]+/g, '_');
+    a.href = url;
+    a.download = `${safeName}.${format}`;
+    document.body.appendChild(a);
+    a.click();
+    document.body.removeChild(a);
+    setTimeout(() => URL.revokeObjectURL(url), 1000);
+  };
+
+  const handleGenerateYoutubeSeo = async (useAi: boolean) => {
+    if (generatingSeo) return;
+    setGeneratingSeo(true);
+    try {
+      const pkg = useAi
+        ? await generateAiYoutubeSeoPackage(game, settings, lang)
+        : buildSmartYoutubeSeoPackage(game, settings, lang);
+      setYoutubeSeo(pkg);
+    } finally {
+      setGeneratingSeo(false);
     }
   };
 
@@ -4159,6 +4216,18 @@ export const VideoStudio: React.FC<VideoStudioProps> = ({
 
                   {/* Auto Thumbnail Generator */}
                   <div className="pt-2 border-t border-white/8 space-y-2.5">
+                    <div>
+                      <label className="block text-[11px] font-medium text-gray-300 mb-1">
+                        {t.studio.thumbnailHeadlineLabel}
+                      </label>
+                      <input
+                        type="text"
+                        value={thumbHeadline}
+                        onChange={(e) => setThumbHeadline(e.target.value)}
+                        placeholder={t.studio.thumbnailHeadlinePlaceholder}
+                        className="w-full rounded-lg bg-[#0B0D11] border border-white/12 px-2.5 py-1.5 text-xs text-white focus:border-[#D4A853] focus:outline-none"
+                      />
+                    </div>
                     <button
                       type="button"
                       disabled={generatingThumb || game.moves.length === 0}
@@ -4184,6 +4253,166 @@ export const VideoStudio: React.FC<VideoStudioProps> = ({
                           <Download className="w-3.5 h-3.5" />
                           <span>{t.studio.downloadThumbnail}</span>
                         </a>
+                      </div>
+                    )}
+                  </div>
+
+                  {/* YouTube Upload Pack: SEO Titles, Description, Chapters & SRT/VTT Subtitles */}
+                  <div className="rounded-xl bg-[#0B0D11] border border-[#D4A853]/30 p-3.5 space-y-3">
+                    <div className="flex items-center gap-2 text-xs font-bold text-white">
+                      <Youtube className="w-4 h-4 text-red-400 shrink-0" />
+                      <span>{t.studio.youtubeSeoTitle}</span>
+                    </div>
+                    <p className="text-[11px] text-gray-400 leading-relaxed">
+                      {t.studio.subtitlesHint}
+                    </p>
+
+                    <div className="grid grid-cols-2 gap-2">
+                      <button
+                        type="button"
+                        disabled={generatingSeo || game.moves.length === 0}
+                        onClick={() => handleGenerateYoutubeSeo(true)}
+                        className="inline-flex items-center justify-center gap-1.5 py-2 px-2.5 rounded-lg bg-[#D4A853] hover:bg-[#E2BA6A] text-[#0B0D11] text-[11px] font-bold cursor-pointer disabled:opacity-50"
+                      >
+                        <Sparkles className={`w-3.5 h-3.5 ${generatingSeo ? 'animate-spin' : ''}`} />
+                        <span>{generatingSeo ? '...' : t.studio.youtubeSeoAiBtn}</span>
+                      </button>
+                      <button
+                        type="button"
+                        disabled={generatingSeo || game.moves.length === 0}
+                        onClick={() => handleGenerateYoutubeSeo(false)}
+                        className="inline-flex items-center justify-center gap-1.5 py-2 px-2.5 rounded-lg bg-white/10 hover:bg-white/16 text-white text-[11px] font-semibold cursor-pointer disabled:opacity-50"
+                      >
+                        <FileText className="w-3.5 h-3.5 text-[#D4A853]" />
+                        <span>{t.studio.youtubeSeoQuickBtn}</span>
+                      </button>
+                    </div>
+
+                    <div className="grid grid-cols-2 gap-2">
+                      <button
+                        type="button"
+                        disabled={game.moves.length === 0}
+                        onClick={() => handleDownloadSubtitleFile('srt')}
+                        className="inline-flex items-center justify-center gap-1.5 py-2 px-2.5 rounded-lg bg-[#12151C] hover:bg-white/10 border border-white/12 text-gray-200 text-[11px] font-semibold cursor-pointer disabled:opacity-50"
+                      >
+                        <Download className="w-3.5 h-3.5 text-emerald-400" />
+                        <span>{t.studio.downloadSrtBtn}</span>
+                      </button>
+                      <button
+                        type="button"
+                        disabled={game.moves.length === 0}
+                        onClick={() => handleDownloadSubtitleFile('vtt')}
+                        className="inline-flex items-center justify-center gap-1.5 py-2 px-2.5 rounded-lg bg-[#12151C] hover:bg-white/10 border border-white/12 text-gray-200 text-[11px] font-semibold cursor-pointer disabled:opacity-50"
+                      >
+                        <Download className="w-3.5 h-3.5 text-sky-400" />
+                        <span>{t.studio.downloadVttBtn}</span>
+                      </button>
+                    </div>
+
+                    {youtubeSeo && (
+                      <div className="space-y-3 pt-2 border-t border-white/8">
+                        <div className="space-y-1.5">
+                          <span className="block text-[11px] font-semibold text-gray-300">
+                            {t.studio.youtubeSeoTitlesLabel}
+                          </span>
+                          <div className="space-y-1.5">
+                            {youtubeSeo.titles.map((titleOpt, idx) => (
+                              <div
+                                key={`${idx}-${titleOpt.slice(0, 12)}`}
+                                className="flex items-center gap-2 p-2 rounded-lg bg-[#12151C] border border-white/8"
+                              >
+                                <button
+                                  type="button"
+                                  onClick={() => onSettingsChange({ ...settings, videoTitle: titleOpt })}
+                                  className="flex-1 text-start text-[11px] text-gray-100 hover:text-[#D4A853] leading-snug cursor-pointer"
+                                >
+                                  {titleOpt}
+                                </button>
+                                <button
+                                  type="button"
+                                  onClick={() => handleCopyText(`title_${idx}`, titleOpt)}
+                                  className="inline-flex items-center gap-1 px-2 py-1 rounded bg-white/8 hover:bg-white/15 text-[10px] font-semibold text-gray-200 shrink-0 cursor-pointer"
+                                >
+                                  {copiedField === `title_${idx}` ? (
+                                    <>
+                                      <Check className="w-3 h-3 text-emerald-400" />
+                                      <span className="text-emerald-400">{t.studio.copiedText}</span>
+                                    </>
+                                  ) : (
+                                    <>
+                                      <Copy className="w-3 h-3" />
+                                      <span>{t.studio.copyText}</span>
+                                    </>
+                                  )}
+                                </button>
+                              </div>
+                            ))}
+                          </div>
+                        </div>
+
+                        <div className="space-y-1">
+                          <div className="flex items-center justify-between gap-2">
+                            <label className="text-[11px] font-semibold text-gray-300">
+                              {t.studio.youtubeSeoDescLabel}
+                            </label>
+                            <button
+                              type="button"
+                              onClick={() => handleCopyText('desc', youtubeSeo.description)}
+                              className="inline-flex items-center gap-1 px-2 py-0.5 rounded bg-white/8 hover:bg-white/15 text-[10px] font-semibold text-gray-200 cursor-pointer"
+                            >
+                              {copiedField === 'desc' ? (
+                                <>
+                                  <Check className="w-3 h-3 text-emerald-400" />
+                                  <span className="text-emerald-400">{t.studio.copiedText}</span>
+                                </>
+                              ) : (
+                                <>
+                                  <Copy className="w-3 h-3" />
+                                  <span>{t.studio.copyText}</span>
+                                </>
+                              )}
+                            </button>
+                          </div>
+                          <textarea
+                            rows={5}
+                            value={youtubeSeo.description}
+                            onChange={(e) =>
+                              setYoutubeSeo({ ...youtubeSeo, description: e.target.value })
+                            }
+                            className="w-full rounded-lg bg-[#12151C] border border-white/12 p-2.5 text-[11px] text-gray-200 leading-relaxed focus:border-[#D4A853] focus:outline-none"
+                          />
+                        </div>
+
+                        <div className="space-y-1">
+                          <div className="flex items-center justify-between gap-2">
+                            <label className="text-[11px] font-semibold text-gray-300">
+                              {t.studio.youtubeSeoTagsLabel}
+                            </label>
+                            <button
+                              type="button"
+                              onClick={() => handleCopyText('tags', youtubeSeo.tags)}
+                              className="inline-flex items-center gap-1 px-2 py-0.5 rounded bg-white/8 hover:bg-white/15 text-[10px] font-semibold text-gray-200 cursor-pointer"
+                            >
+                              {copiedField === 'tags' ? (
+                                <>
+                                  <Check className="w-3 h-3 text-emerald-400" />
+                                  <span className="text-emerald-400">{t.studio.copiedText}</span>
+                                </>
+                              ) : (
+                                <>
+                                  <Copy className="w-3 h-3" />
+                                  <span>{t.studio.copyText}</span>
+                                </>
+                              )}
+                            </button>
+                          </div>
+                          <input
+                            type="text"
+                            value={youtubeSeo.tags}
+                            onChange={(e) => setYoutubeSeo({ ...youtubeSeo, tags: e.target.value })}
+                            className="w-full rounded-lg bg-[#12151C] border border-white/12 px-2.5 py-1.5 text-[11px] text-gray-200 focus:border-[#D4A853] focus:outline-none"
+                          />
+                        </div>
                       </div>
                     )}
                   </div>

@@ -130,6 +130,55 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
             </select>
           </div>
         </div>
+
+        <div className="pt-4 border-t border-white/8 space-y-3">
+          <div>
+            <h3 className="text-xs font-bold text-white">{t.settings.channelDefaultsTitle}</h3>
+            <p className="text-[11px] text-gray-400 mt-0.5">{t.settings.channelDefaultsHint}</p>
+          </div>
+          <div className="grid grid-cols-1 sm:grid-cols-2 gap-3 text-xs">
+            <div>
+              <label className="block text-gray-400 mb-1">{t.studio.channelWatermark}</label>
+              <input
+                type="text"
+                value={settings.defaultChannelWatermark ?? ''}
+                onChange={(e) => patch({ defaultChannelWatermark: e.target.value })}
+                placeholder="@MyChessChannel"
+                className="w-full rounded-lg bg-[#0B0D11] border border-white/12 px-3 py-2 text-white focus:border-[#D4A853] focus:outline-none"
+              />
+            </div>
+            <div>
+              <label className="block text-gray-400 mb-1">{t.studio.youtubeSubscribeTextLabel}</label>
+              <input
+                type="text"
+                value={settings.defaultYoutubeSubscribeText ?? ''}
+                onChange={(e) => patch({ defaultYoutubeSubscribeText: e.target.value })}
+                placeholder={t.studio.youtubeSubscribePlaceholder}
+                className="w-full rounded-lg bg-[#0B0D11] border border-white/12 px-3 py-2 text-white focus:border-[#D4A853] focus:outline-none"
+              />
+            </div>
+          </div>
+          <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5 text-xs">
+            <label className="flex items-center justify-between p-2.5 rounded-lg bg-[#0B0D11] border border-white/10 text-gray-200 cursor-pointer">
+              <span>{t.studio.youtubeSubscribePrompt}</span>
+              <input
+                type="checkbox"
+                checked={Boolean(settings.defaultYoutubeSubscribePrompt)}
+                onChange={(e) => patch({ defaultYoutubeSubscribePrompt: e.target.checked })}
+                className="accent-red-500"
+              />
+            </label>
+            <label className="flex items-center justify-between p-2.5 rounded-lg bg-[#0B0D11] border border-white/10 text-gray-200 cursor-pointer">
+              <span>{t.studio.showMoveHistoryRibbon}</span>
+              <input
+                type="checkbox"
+                checked={Boolean(settings.defaultShowMoveHistoryRibbon)}
+                onChange={(e) => patch({ defaultShowMoveHistoryRibbon: e.target.checked })}
+                className="accent-[#D4A853]"
+              />
+            </label>
+          </div>
+        </div>
       </section>
 
       {/* Stockfish & Video Encoder */}

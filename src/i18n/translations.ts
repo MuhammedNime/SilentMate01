@@ -212,6 +212,19 @@ export interface Translations {
     youtubeSubscribePrompt: string;
     youtubeSubscribeTextLabel: string;
     youtubeSubscribePlaceholder: string;
+    thumbnailHeadlineLabel: string;
+    thumbnailHeadlinePlaceholder: string;
+    youtubeSeoTitle: string;
+    youtubeSeoAiBtn: string;
+    youtubeSeoQuickBtn: string;
+    youtubeSeoTitlesLabel: string;
+    youtubeSeoDescLabel: string;
+    youtubeSeoTagsLabel: string;
+    copyText: string;
+    copiedText: string;
+    downloadSrtBtn: string;
+    downloadVttBtn: string;
+    subtitlesHint: string;
   };
   analyze: {
     title: string;
@@ -296,6 +309,8 @@ export interface Translations {
     storageTitle: string;
     clearStorage: string;
     savedNotice: string;
+    channelDefaultsTitle: string;
+    channelDefaultsHint: string;
   };
 }
 
@@ -513,6 +528,19 @@ export const TRANSLATIONS: Record<Language, Translations> = {
       youtubeSubscribePrompt: 'YouTube Subscribe CTA on Outro',
       youtubeSubscribeTextLabel: 'Subscribe CTA Text',
       youtubeSubscribePlaceholder: 'SUBSCRIBE FOR MORE CHESS',
+      thumbnailHeadlineLabel: 'Thumbnail Headline (Optional)',
+      thumbnailHeadlinePlaceholder: 'e.g. UNBELIEVABLE QUEEN SACRIFICE!!',
+      youtubeSeoTitle: 'YouTube Upload Pack (SEO, Chapters & Subtitles)',
+      youtubeSeoAiBtn: 'Generate with AI',
+      youtubeSeoQuickBtn: 'Quick Generate',
+      youtubeSeoTitlesLabel: 'Clickable Title Suggestions',
+      youtubeSeoDescLabel: 'Description & Timestamp Chapters',
+      youtubeSeoTagsLabel: 'YouTube Tags',
+      copyText: 'Copy',
+      copiedText: 'Copied!',
+      downloadSrtBtn: 'Download .SRT Subtitles',
+      downloadVttBtn: 'Download .VTT',
+      subtitlesHint: 'Exact video-synced closed captions & YouTube timestamp chapters ready for upload.',
     },
     analyze: {
       title: 'Stockfish 19 Game Analyzer',
@@ -597,6 +625,8 @@ export const TRANSLATIONS: Record<Language, Translations> = {
       storageTitle: 'Local Project Storage',
       clearStorage: 'Clear Local Projects & Games',
       savedNotice: 'Settings saved locally',
+      channelDefaultsTitle: 'YouTube Channel Branding Defaults',
+      channelDefaultsHint: 'Automatically applied when creating or importing new chess games.',
     },
   },
   ar: {
@@ -812,6 +842,19 @@ export const TRANSLATIONS: Record<Language, Translations> = {
       youtubeSubscribePrompt: 'شعار الاشتراك في الخاتمة (Subscribe)',
       youtubeSubscribeTextLabel: 'نص زر الاشتراك',
       youtubeSubscribePlaceholder: 'اشترك في القناة للمزيد من الشطرنج',
+      thumbnailHeadlineLabel: 'عنوان الصورة المصغرة (اختياري)',
+      thumbnailHeadlinePlaceholder: 'مثال: تضحية أسطورية لا تُصدق!!',
+      youtubeSeoTitle: 'حزمة النشر ليوتيوب (العنوان، الوصف، الفصول والترجمة)',
+      youtubeSeoAiBtn: 'توليد ذكي بـ Gemini',
+      youtubeSeoQuickBtn: 'توليد فوري',
+      youtubeSeoTitlesLabel: 'عناوين مقترحة جذابة (اضغط للنسخ أو التطبيق)',
+      youtubeSeoDescLabel: 'الوصف وفصول التوقيت (Chapters)',
+      youtubeSeoTagsLabel: 'الوسوم والكلمات المفتاحية (Tags)',
+      copyText: 'نسخ',
+      copiedText: 'تم النسخ',
+      downloadSrtBtn: 'تنزيل ترجمة .SRT',
+      downloadVttBtn: 'تنزيل .VTT',
+      subtitlesHint: 'ملف ترجمة متزامن مع توقيت الفيديو بالمللي ثانية وفصول توقيت جاهزة للرفع على يوتيوب.',
     },
     analyze: {
       title: 'محلل الشطرنج — Stockfish 19',
@@ -896,6 +939,8 @@ export const TRANSLATIONS: Record<Language, Translations> = {
       storageTitle: 'التخزين المحلي للمشاريع',
       clearStorage: 'مسح المشاريع والمباريات المحلية',
       savedNotice: 'تم حفظ الإعدادات محلياً',
+      channelDefaultsTitle: 'إعدادات هوية قناتك الافتراضية على يوتيوب',
+      channelDefaultsHint: 'تُطبّق تلقائياً عند فتح أو استيراد أي مباراة جديدة في الاستوديو.',
     },
   },
 };

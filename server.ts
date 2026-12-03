@@ -927,6 +927,117 @@ ${moveDigest}`;
     }
   });
 
+  app.post('/api/youtube-seo', async (req, res) => {
+    res.setHeader('Access-Control-Allow-Origin', '*');
+    try {
+      const lang = req.body?.lang === 'ar' ? 'ar' : 'en';
+      const apiKeys = getConfiguredGeminiKeys();
+      if (apiKeys.length === 0) {
+        return res.status(422).json({
+          error:
+            lang === 'ar'
+              ? 'مفتاح GEMINI_API_KEY غير مُعدّ في الخادم.'
+              : 'GEMINI_API_KEY is not configured in the server environment.',
+        });
+      }
+
+      const title = typeof req.body?.title === 'string' ? req.body.title.slice(0, 120) : '';
+      const white = typeof req.body?.white === 'string' ? req.body.white.slice(0, 60) : 'White';
+      const black = typeof req.body?.black === 'string' ? req.body.black.slice(0, 60) : 'Black';
+      const whiteElo = typeof req.body?.whiteElo === 'string' ? req.body.whiteElo : '—';
+      const blackElo = typeof req.body?.blackElo === 'string' ? req.body.blackElo : '—';
+      const opening = typeof req.body?.opening === 'string' ? req.body.opening.slice(0, 90) : 'Chess';
+      const eco = typeof req.body?.eco === 'string' ? req.body.eco.slice(0, 12) : '';
+      const result = typeof req.body?.result === 'string' ? req.body.result.slice(0, 12) : '*';
+      const aspectRatio = typeof req.body?.aspectRatio === 'string' ? req.body.aspectRatio : '16:9';
+      const chaptersText = typeof req.body?.chaptersText === 'string' ? req.body.chaptersText.slice(0, 1500) : '';
+      const keyMoves = Array.isArray(req.body?.keyMoves)
+        ? req.body.keyMoves.slice(0, 8).map((x: unknown) => String(x)).join(', ')
+        : '';
+
+      const systemInstruction =
+        lang === 'ar'
+          ? 'أنت خبير نمو قنوات شطرنج على يوتيوب. أنشئ 3 عناوين احترافية مثيرة غير متكررة، ووصفاً غنياً متوافقاً مع خوارزميات يوتيوب (مع تضمين الفصول الزمنية المرفقة كما هي)، وقائمة وسوم مفصولة بفواصل، باللغة العربية الفصحى الجذابة.'
+          : 'You are a YouTube chess growth strategist. Generate 3 distinct high-CTR chess video titles, an engaging SEO YouTube description (preserving the exact timestamp chapters provided), and comma-separated tags.';
+
+      const userPrompt = `Match: ${white} (${whiteElo}) vs ${black} (${blackElo})
+Title hint: ${title}
+Opening: ${eco} ${opening}
+Result: ${result}
+Format: ${aspectRatio === '9:16' ? 'YouTube Shorts (9:16)' : 'Standard YouTube Video'}
+Key turning points: ${keyMoves || 'Instructive master battle'}
+Exact Video Chapters:
+${chaptersText}`;
+
+      const startOffset = ttsRoundRobinCursor % apiKeys.length;
+      ttsRoundRobinCursor = (ttsRoundRobinCursor + 1) % 1_000_000;
+      const seoModels = ['gemini-4-hydrogen', 'gemini-3.1-flash-lite'] as const;
+      let lastErr: unknown = null;
+
+      outerSeo: for (const modelName of seoModels) {
+        const totalTries = Math.max(2, apiKeys.length * 2);
+        for (let attempt = 0; attempt < totalTries; attempt++) {
+          const key = apiKeys[(startOffset + attempt) % apiKeys.length];
+          const ai = getStoryClientForKey(key);
+          try {
+            const response = await ai.models.generateContent({
+              model: modelName,
+              contents: userPrompt,
+              config: {
+                systemInstruction,
+                responseMimeType: 'application/json',
+                responseSchema: {
+                  type: Type.OBJECT,
+                  properties: {
+                    titles: {
+                      type: Type.ARRAY,
+                      items: { type: Type.STRING },
+                    },
+                    description: { type: Type.STRING },
+                    tags: { type: Type.STRING },
+                  },
+                  required: ['titles', 'description', 'tags'],
+                },
+              },
+            });
+
+            const parsed = JSON.parse((response.text ?? '{}').trim()) as {
+              titles?: string[];
+              description?: string;
+              tags?: string;
+            };
+            if (Array.isArray(parsed.titles) && parsed.titles.length > 0 && parsed.description) {
+              return res.json({
+                titles: parsed.titles.slice(0, 3),
+                description: parsed.description,
+                tags: parsed.tags || '',
+              });
+            }
+          } catch (err) {
+            lastErr = err;
+            const transient = isTransientGeminiError(err);
+            const keyIssue = isKeyOrQuotaError(err);
+            if (!transient && !keyIssue) {
+              break outerSeo;
+            }
+            if (attempt < totalTries - 1) {
+              await waitMs(transient ? 700 : 200);
+            }
+          }
+        }
+      }
+
+      return res.status(422).json({
+        error: formatGeminiError(lastErr, lang, 'YouTube SEO generation failed.'),
+      });
+    } catch (err) {
+      const langFallback = req.body?.lang === 'ar' ? 'ar' : 'en';
+      return res.status(422).json({
+        error: formatGeminiError(err, langFallback, 'YouTube SEO generation failed.'),
+      });
+    }
+  });
+
 async function saveSessionMeta(session: RenderSession) {
   await fsp.writeFile(
     path.join(session.dir, 'meta.json'),

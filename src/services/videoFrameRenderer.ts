@@ -1533,7 +1533,7 @@ function renderChapterTransitionSlate(
 
 const BG_STAGE_CACHE = new Map<string, HTMLCanvasElement>();
 
-function getOrBuildBackgroundLayer(
+export function getOrBuildBackgroundLayer(
   width: number,
   height: number,
   bgId: string,
@@ -1699,7 +1699,7 @@ function getOrBuildBackgroundLayer(
   return off;
 }
 
-function drawAmbientEffectOverlay(
+export function drawAmbientEffectOverlay(
   ctx: CanvasRenderingContext2D,
   width: number,
   height: number,
@@ -1751,6 +1751,155 @@ function drawAmbientEffectOverlay(
     const step = Math.max(3, Math.round(4 * scale));
     for (let sy = 0; sy < height; sy += step * 2) {
       ctx.fillRect(0, sy, width, Math.max(1, scale));
+    }
+  }
+  ctx.restore();
+}
+
+export function drawBoardFrameVisual(
+  ctx: CanvasRenderingContext2D,
+  boardX: number,
+  boardY: number,
+  boardSize: number,
+  effFramePad: number,
+  cornerR: number,
+  frameColor: string,
+  accentColor: string,
+  frameStyle: BoardFrameStyle,
+  scale: number
+) {
+  ctx.save();
+  for (let s = 3; s >= 1; s--) {
+    const expand = s * 5 * scale;
+    ctx.fillStyle = s === 3 ? 'rgba(0, 0, 0, 0.16)' : s === 2 ? 'rgba(0, 0, 0, 0.24)' : 'rgba(0, 0, 0, 0.34)';
+    drawRoundedRect(
+      ctx,
+      boardX - effFramePad - expand * 0.5,
+      boardY - effFramePad + expand * 0.45,
+      boardSize + effFramePad * 2 + expand,
+      boardSize + effFramePad * 2 + expand,
+      cornerR + 4 + expand * 0.3
+    );
+    ctx.fill();
+  }
+  ctx.fillStyle = frameColor;
+  drawRoundedRect(
+    ctx,
+    boardX - effFramePad,
+    boardY - effFramePad,
+    boardSize + effFramePad * 2,
+    boardSize + effFramePad * 2,
+    cornerR + 4
+  );
+  ctx.fill();
+  ctx.restore();
+
+  ctx.save();
+  if (frameStyle === 'beveled_gold') {
+    const gGrad = ctx.createLinearGradient(
+      boardX - effFramePad,
+      boardY - effFramePad,
+      boardX + boardSize + effFramePad,
+      boardY + boardSize + effFramePad
+    );
+    gGrad.addColorStop(0, '#FDE68A');
+    gGrad.addColorStop(0.5, '#D4A853');
+    gGrad.addColorStop(1, '#926B27');
+    ctx.strokeStyle = gGrad;
+    ctx.lineWidth = Math.max(2, 2.8 * scale);
+  } else if (frameStyle === 'neon_glow') {
+    ctx.shadowColor = accentColor;
+    ctx.shadowBlur = 14 * scale;
+    ctx.strokeStyle = accentColor;
+    ctx.lineWidth = Math.max(2, 2.4 * scale);
+  } else if (frameStyle === 'double_inlay') {
+    ctx.strokeStyle = accentColor;
+    ctx.lineWidth = Math.max(1.2, 1.5 * scale);
+  } else {
+    ctx.strokeStyle = frameStyle === 'minimal_border' ? 'rgba(255, 255, 255, 0.22)' : 'rgba(255, 255, 255, 0.12)';
+    ctx.lineWidth = Math.max(1, 1.5 * scale);
+  }
+  drawRoundedRect(
+    ctx,
+    boardX - effFramePad,
+    boardY - effFramePad,
+    boardSize + effFramePad * 2,
+    boardSize + effFramePad * 2,
+    cornerR + 4
+  );
+  ctx.stroke();
+
+  if (frameStyle === 'double_inlay') {
+    ctx.strokeStyle = 'rgba(255, 255, 255, 0.24)';
+    ctx.lineWidth = Math.max(1, 1.1 * scale);
+    drawRoundedRect(
+      ctx,
+      boardX - effFramePad * 0.45,
+      boardY - effFramePad * 0.45,
+      boardSize + effFramePad * 0.9,
+      boardSize + effFramePad * 0.9,
+      Math.max(2, cornerR + 1)
+    );
+    ctx.stroke();
+  }
+  ctx.restore();
+}
+
+export function drawSquareSurfaceTexture(
+  ctx: CanvasRenderingContext2D,
+  boardX: number,
+  boardY: number,
+  boardSize: number,
+  squareSize: number,
+  texture: SquareTextureStyle,
+  scale: number
+) {
+  if (texture === 'flat') return;
+  ctx.save();
+  if (texture === 'wood_grain') {
+    ctx.strokeStyle = 'rgba(0, 0, 0, 0.055)';
+    ctx.lineWidth = Math.max(1, 1.2 * scale);
+    for (let i = 0; i < 16; i++) {
+      const gy = boardY + ((i + 0.5) / 16) * boardSize;
+      ctx.beginPath();
+      ctx.moveTo(boardX, gy);
+      ctx.bezierCurveTo(
+        boardX + boardSize * 0.33,
+        gy + ((i % 2 === 0 ? 1 : -1) * 5 * scale),
+        boardX + boardSize * 0.66,
+        gy - ((i % 2 === 0 ? 1 : -1) * 5 * scale),
+        boardX + boardSize,
+        gy
+      );
+      ctx.stroke();
+    }
+  } else if (texture === 'marble_vein') {
+    ctx.strokeStyle = 'rgba(255, 255, 255, 0.065)';
+    ctx.lineWidth = Math.max(1, 1.3 * scale);
+    for (let i = 0; i < 7; i++) {
+      const startOffset = (i / 7) * boardSize;
+      ctx.beginPath();
+      ctx.moveTo(boardX + startOffset, boardY);
+      ctx.quadraticCurveTo(
+        boardX + boardSize * 0.5,
+        boardY + startOffset * 0.65,
+        boardX + boardSize,
+        boardY + Math.min(boardSize, startOffset + boardSize * 0.35)
+      );
+      ctx.stroke();
+    }
+  } else if (texture === 'subtle_grid') {
+    ctx.strokeStyle = 'rgba(255, 255, 255, 0.075)';
+    ctx.lineWidth = Math.max(0.8, 1 * scale);
+    for (let idx = 1; idx < 8; idx++) {
+      const lineX = boardX + idx * squareSize;
+      const lineY = boardY + idx * squareSize;
+      ctx.beginPath();
+      ctx.moveTo(lineX, boardY);
+      ctx.lineTo(lineX, boardY + boardSize);
+      ctx.moveTo(boardX, lineY);
+      ctx.lineTo(boardX + boardSize, lineY);
+      ctx.stroke();
     }
   }
   ctx.restore();
@@ -2032,81 +2181,18 @@ export function renderVideoFrame(
   const activeFrameStyle: BoardFrameStyle = settings.boardFrameStyle ?? tpl.boardFrameStyle ?? 'classic';
   const effFramePad = activeFrameStyle === 'minimal_border' ? Math.round(5 * scale) : framePad;
 
-  ctx.save();
-  for (let s = 3; s >= 1; s--) {
-    const expand = s * 5 * scale;
-    ctx.fillStyle = s === 3 ? 'rgba(0, 0, 0, 0.16)' : s === 2 ? 'rgba(0, 0, 0, 0.24)' : 'rgba(0, 0, 0, 0.34)';
-    drawRoundedRect(
-      ctx,
-      renderBoardX - effFramePad - expand * 0.5,
-      renderBoardY - effFramePad + expand * 0.45,
-      boardSize + effFramePad * 2 + expand,
-      boardSize + effFramePad * 2 + expand,
-      cornerR + 4 + expand * 0.3
-    );
-    ctx.fill();
-  }
-  ctx.fillStyle = boardTheme.frameColor;
-  drawRoundedRect(
+  drawBoardFrameVisual(
     ctx,
-    renderBoardX - effFramePad,
-    renderBoardY - effFramePad,
-    boardSize + effFramePad * 2,
-    boardSize + effFramePad * 2,
-    cornerR + 4
+    renderBoardX,
+    renderBoardY,
+    boardSize,
+    effFramePad,
+    cornerR,
+    boardTheme.frameColor,
+    tpl.accentColor,
+    activeFrameStyle,
+    scale
   );
-  ctx.fill();
-  ctx.restore();
-
-  ctx.save();
-  if (activeFrameStyle === 'beveled_gold') {
-    const gGrad = ctx.createLinearGradient(
-      renderBoardX - effFramePad,
-      renderBoardY - effFramePad,
-      renderBoardX + boardSize + effFramePad,
-      renderBoardY + boardSize + effFramePad
-    );
-    gGrad.addColorStop(0, '#FDE68A');
-    gGrad.addColorStop(0.5, '#D4A853');
-    gGrad.addColorStop(1, '#926B27');
-    ctx.strokeStyle = gGrad;
-    ctx.lineWidth = Math.max(2, 2.8 * scale);
-  } else if (activeFrameStyle === 'neon_glow') {
-    ctx.shadowColor = tpl.accentColor;
-    ctx.shadowBlur = 14 * scale;
-    ctx.strokeStyle = tpl.accentColor;
-    ctx.lineWidth = Math.max(2, 2.4 * scale);
-  } else if (activeFrameStyle === 'double_inlay') {
-    ctx.strokeStyle = tpl.accentColor;
-    ctx.lineWidth = Math.max(1.2, 1.5 * scale);
-  } else {
-    ctx.strokeStyle = activeFrameStyle === 'minimal_border' ? 'rgba(255, 255, 255, 0.22)' : 'rgba(255, 255, 255, 0.12)';
-    ctx.lineWidth = Math.max(1, 1.5 * scale);
-  }
-  drawRoundedRect(
-    ctx,
-    renderBoardX - effFramePad,
-    renderBoardY - effFramePad,
-    boardSize + effFramePad * 2,
-    boardSize + effFramePad * 2,
-    cornerR + 4
-  );
-  ctx.stroke();
-
-  if (activeFrameStyle === 'double_inlay') {
-    ctx.strokeStyle = 'rgba(255, 255, 255, 0.24)';
-    ctx.lineWidth = Math.max(1, 1.1 * scale);
-    drawRoundedRect(
-      ctx,
-      renderBoardX - effFramePad * 0.45,
-      renderBoardY - effFramePad * 0.45,
-      boardSize + effFramePad * 0.9,
-      boardSize + effFramePad * 0.9,
-      Math.max(2, cornerR + 1)
-    );
-    ctx.stroke();
-  }
-  ctx.restore();
 
   // Compute Zoom Scale & Clamped Pan inside Chessboard Viewport
   let desiredZoom = activeAnn?.zoomScale ?? 1;
@@ -2182,56 +2268,7 @@ export function renderVideoFrame(
 
   // Subtle square surface texture (wood grain, marble vein, or crisp grid)
   const activeSqTexture: SquareTextureStyle = settings.squareTexture ?? tpl.squareTexture ?? 'flat';
-  if (activeSqTexture !== 'flat') {
-    ctx.save();
-    if (activeSqTexture === 'wood_grain') {
-      ctx.strokeStyle = 'rgba(0, 0, 0, 0.055)';
-      ctx.lineWidth = Math.max(1, 1.2 * scale);
-      for (let i = 0; i < 16; i++) {
-        const gy = renderBoardY + ((i + 0.5) / 16) * boardSize;
-        ctx.beginPath();
-        ctx.moveTo(renderBoardX, gy);
-        ctx.bezierCurveTo(
-          renderBoardX + boardSize * 0.33,
-          gy + ((i % 2 === 0 ? 1 : -1) * 5 * scale),
-          renderBoardX + boardSize * 0.66,
-          gy - ((i % 2 === 0 ? 1 : -1) * 5 * scale),
-          renderBoardX + boardSize,
-          gy
-        );
-        ctx.stroke();
-      }
-    } else if (activeSqTexture === 'marble_vein') {
-      ctx.strokeStyle = 'rgba(255, 255, 255, 0.065)';
-      ctx.lineWidth = Math.max(1, 1.3 * scale);
-      for (let i = 0; i < 7; i++) {
-        const startOffset = (i / 7) * boardSize;
-        ctx.beginPath();
-        ctx.moveTo(renderBoardX + startOffset, renderBoardY);
-        ctx.quadraticCurveTo(
-          renderBoardX + boardSize * 0.5,
-          renderBoardY + startOffset * 0.65,
-          renderBoardX + boardSize,
-          renderBoardY + Math.min(boardSize, startOffset + boardSize * 0.35)
-        );
-        ctx.stroke();
-      }
-    } else if (activeSqTexture === 'subtle_grid') {
-      ctx.strokeStyle = 'rgba(255, 255, 255, 0.075)';
-      ctx.lineWidth = Math.max(0.8, 1 * scale);
-      for (let idx = 1; idx < 8; idx++) {
-        const lineX = renderBoardX + idx * squareSize;
-        const lineY = renderBoardY + idx * squareSize;
-        ctx.beginPath();
-        ctx.moveTo(lineX, renderBoardY);
-        ctx.lineTo(lineX, renderBoardY + boardSize);
-        ctx.moveTo(renderBoardX, lineY);
-        ctx.lineTo(renderBoardX + boardSize, lineY);
-        ctx.stroke();
-      }
-    }
-    ctx.restore();
-  }
+  drawSquareSurfaceTexture(ctx, renderBoardX, renderBoardY, boardSize, squareSize, activeSqTexture, scale);
 
   // Last move highlight
   if (visibleMove && !inViralHook && !inIntro && !activeTransition) {
