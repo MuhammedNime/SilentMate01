@@ -57,6 +57,29 @@ export interface ChapterTransitionSlot {
   blackScoreBefore: number;
 }
 
+export interface HypotheticalStep {
+  beforeFen: string;
+  afterFen: string;
+  from: string;
+  to: string;
+  piece: PieceType;
+  color: PieceColor;
+  promotion?: PieceType;
+  captured?: boolean;
+  san: string;
+  startSec: number;
+  glideEndSec: number;
+  endSec: number;
+}
+
+export interface HypotheticalReplayPlan {
+  anchorMode: 'before' | 'after';
+  startSec: number;
+  endSec: number;
+  stepSec: number;
+  steps: HypotheticalStep[];
+}
+
 export interface MoveTimingSlot {
   chapterIndex: number;
   plyIndex: number;
@@ -64,8 +87,10 @@ export interface MoveTimingSlot {
   startSec: number;
   moveBeginSec: number;
   glideEndSec: number;
+  landDoneSec: number;
   ghostStartSec?: number;
   ghostEndSec?: number;
+  hypotheticalReplay?: HypotheticalReplayPlan;
   endSec: number;
   extraPauseSec: number;
   puzzleFreezeSec: number;
@@ -88,6 +113,8 @@ export interface TimelineInfo {
   hookEnd: number;
   introEnd: number;
   movesEnd: number;
+  outroCardEnd: number;
+  endScreenStartSec?: number;
   totalDuration: number;
   effectiveMoveDuration: number;
   clipStartIdx: number;
@@ -99,6 +126,159 @@ export interface TimelineInfo {
   storyAnchors: StoryTimelineAnchor[];
   finalWhiteScore: number;
   finalBlackScore: number;
+}
+
+export function validateHypotheticalMovesInput(
+  baseFen: string,
+  rawInput: string
+): { validSans: string[]; invalidToken?: string; endFen: string } {
+  const tokens = rawInput
+    .replace(/,/g, ' ')
+    .split(/\s+/)
+    .map((t) => t.trim())
+    .filter((t) => t && !/^\d+\.+$/.test(t) && t !== '...' && t !== '→');
+
+  const validSans: string[] = [];
+  try {
+    const chess = new Chess(baseFen);
+    for (const tok of tokens) {
+      try {
+        const res = chess.move(tok);
+        if (res) {
+          validSans.push(res.san);
+        } else {
+          return { validSans, invalidToken: tok, endFen: chess.fen() };
+        }
+      } catch {
+        return { validSans, invalidToken: tok, endFen: chess.fen() };
+      }
+    }
+    return { validSans, endFen: chess.fen() };
+  } catch {
+    return { validSans: [], invalidToken: tokens[0], endFen: baseFen };
+  }
+}
+
+function buildHypotheticalReplayForMove(
+  move: GameMove,
+  ann: VideoMoveAnnotation | undefined,
+  settings: VideoSettings
+): { anchorMode: 'before' | 'after'; stepSec: number; steps: Omit<HypotheticalStep, 'startSec' | 'glideEndSec' | 'endSec'>[] } | null {
+  const mode = ann?.hypotheticalMode || 'auto';
+  if (mode === 'off') return null;
+
+  const anchorMode: 'before' | 'after' =
+    ann?.hypotheticalAnchor ?? settings.ghostAnchorDefault ?? 'before';
+  const maxSteps = Math.max(
+    1,
+    Math.min(6, ann?.hypotheticalCount ?? settings.ghostMaxMoves ?? 2)
+  );
+  const stepSec = Math.max(
+    0.55,
+    Math.min(3.5, ann?.hypotheticalStepSec ?? settings.ghostStepSec ?? 1.15)
+  );
+
+  const customSans = Array.isArray(ann?.hypotheticalMovesSan)
+    ? ann!.hypotheticalMovesSan.filter((s) => typeof s === 'string' && s.trim().length > 0)
+    : [];
+
+  if (mode === 'auto') {
+    if (settings.ghostReplayEnabled === false) return null;
+    const isAutoEligible =
+      move.classification === 'blunder' ||
+      move.classification === 'missed_win' ||
+      move.classification === 'mistake' ||
+      ann?.hypotheticalCount !== undefined ||
+      customSans.length > 0;
+    if (!isAutoEligible) return null;
+    if (
+      anchorMode === 'before' &&
+      customSans.length === 0 &&
+      move.analysis?.bestMoveUci &&
+      move.analysis.bestMoveUci === move.uci &&
+      ann?.hypotheticalCount === undefined
+    ) {
+      return null;
+    }
+  }
+
+  const baseFen = anchorMode === 'before' ? move.beforeFen : move.afterFen;
+  const steps: Omit<HypotheticalStep, 'startSec' | 'glideEndSec' | 'endSec'>[] = [];
+
+  try {
+    const chess = new Chess(baseFen);
+    if (customSans.length > 0) {
+      for (const san of customSans.slice(0, maxSteps)) {
+        const beforeFen = chess.fen();
+        const res = chess.move(san);
+        if (!res) break;
+        steps.push({
+          beforeFen,
+          afterFen: chess.fen(),
+          from: res.from,
+          to: res.to,
+          piece: res.piece as PieceType,
+          color: res.color as PieceColor,
+          promotion: res.promotion as PieceType | undefined,
+          captured: Boolean(res.captured),
+          san: res.san,
+        });
+      }
+    } else if (anchorMode === 'before') {
+      const uciList =
+        move.analysis?.bestContinuationUci && move.analysis.bestContinuationUci.length > 0
+          ? move.analysis.bestContinuationUci
+          : move.analysis?.bestMoveUci
+          ? [move.analysis.bestMoveUci]
+          : [];
+      for (const uci of uciList.slice(0, maxSteps)) {
+        if (!uci || uci.length < 4) break;
+        const beforeFen = chess.fen();
+        const promo = uci.length > 4 ? (uci[4] as 'q' | 'r' | 'b' | 'n') : undefined;
+        const res = chess.move({ from: uci.slice(0, 2), to: uci.slice(2, 4), promotion: promo });
+        if (!res) break;
+        steps.push({
+          beforeFen,
+          afterFen: chess.fen(),
+          from: res.from,
+          to: res.to,
+          piece: res.piece as PieceType,
+          color: res.color as PieceColor,
+          promotion: res.promotion as PieceType | undefined,
+          captured: Boolean(res.captured),
+          san: res.san,
+        });
+      }
+    } else {
+      const uciList =
+        move.analysis?.opponentReplyUci && move.analysis.opponentReplyUci.length > 0
+          ? move.analysis.opponentReplyUci
+          : move.analysis?.alternativeContinuationUci || [];
+      for (const uci of uciList.slice(0, maxSteps)) {
+        if (!uci || uci.length < 4) break;
+        const beforeFen = chess.fen();
+        const promo = uci.length > 4 ? (uci[4] as 'q' | 'r' | 'b' | 'n') : undefined;
+        const res = chess.move({ from: uci.slice(0, 2), to: uci.slice(2, 4), promotion: promo });
+        if (!res) break;
+        steps.push({
+          beforeFen,
+          afterFen: chess.fen(),
+          from: res.from,
+          to: res.to,
+          piece: res.piece as PieceType,
+          color: res.color as PieceColor,
+          promotion: res.promotion as PieceType | undefined,
+          captured: Boolean(res.captured),
+          san: res.san,
+        });
+      }
+    }
+  } catch {
+    return null;
+  }
+
+  if (steps.length === 0) return null;
+  return { anchorMode, stepSec, steps };
 }
 
 function scoreFromResult(result?: string): { w: number; b: number } {
@@ -124,10 +304,10 @@ export function computeTimeline(game: ParsedGame, settings: VideoSettings): Time
   }
   const effectiveMoveDuration = Math.max(
     0.28,
-    settings.moveDurationSec / Math.max(0.5, settings.animationSpeed)
+    settings.moveDurationSec / Math.max(0.25, settings.animationSpeed)
   );
-  const glideFraction = Math.min(0.68, Math.max(0.32, 0.46 / Math.max(0.5, settings.animationSpeed)));
-  const glideDuration = Math.max(0.08, effectiveMoveDuration * glideFraction);
+  const glideFraction = Math.min(0.65, Math.max(0.25, 0.44 / Math.max(0.35, settings.animationSpeed)));
+  const glideDuration = Math.min(1.1, Math.max(0.08, effectiveMoveDuration * glideFraction));
 
   const hookEnd = settings.viralHookEnabled
     ? Math.max(0.8, Math.min(3.0, settings.viralHookDurationSec ?? 1.8))
@@ -141,12 +321,15 @@ export function computeTimeline(game: ParsedGame, settings: VideoSettings): Time
   );
 
   const baseIntroDur = Math.max(0, settings.introDurationSec);
-  const effectiveIntroDur =
+  let effectiveIntroDur =
     settings.voiceoverEnabled && introSeg?.audioDurationSec
       ? Math.max(baseIntroDur, introSeg.audioDurationSec + 0.35)
       : introSeg && baseIntroDur <= 0 && introSeg.text.trim()
       ? 2.2
       : baseIntroDur;
+  if (settings.voiceoverEnabled && settings.introAudioBase64 && settings.introAudioDurationSec) {
+    effectiveIntroDur = Math.max(effectiveIntroDur, settings.introAudioDurationSec + 0.35);
+  }
   const introEnd = hookEnd + effectiveIntroDur;
   const chapterCardDur = Math.max(0.8, Math.min(5.0, settings.chapterDurationSec ?? 2.2));
 
@@ -239,8 +422,11 @@ export function computeTimeline(game: ParsedGame, settings: VideoSettings): Time
     interface DraftMove {
       plyIndex: number;
       move: (typeof chMoves)[number];
+      slotMoveDur: number;
+      slotGlideDur: number;
       extraPauseSec: number;
       puzzleFreezeSec: number;
+      hypotheticalDraft: ReturnType<typeof buildHypotheticalReplayForMove>;
       ghostDurationSec: number;
     }
 
@@ -249,6 +435,32 @@ export function computeTimeline(game: ParsedGame, settings: VideoSettings): Time
       const move = chMoves[i];
       if (!move) continue;
       const ann = chAnnotations[move.ply];
+
+      // Dynamic Tempo multiplier
+      let slotMoveDur = effectiveMoveDuration;
+      if (settings.dynamicTempoEnabled) {
+        const isCritical =
+          move.isCheck ||
+          move.isCheckmate ||
+          Boolean(move.captured) ||
+          move.classification === 'brilliant' ||
+          move.classification === 'great' ||
+          move.classification === 'blunder' ||
+          move.classification === 'missed_win' ||
+          Boolean(move.analysis?.isSacrifice) ||
+          Boolean(move.analysis?.isCriticalMoment) ||
+          Boolean(ann?.caption?.trim());
+        const isOpeningQuiet = move.ply <= 10 && !isCritical;
+        if (isOpeningQuiet) {
+          const openMult = Math.max(0.45, Math.min(1.2, settings.tempoOpeningMult ?? 0.75));
+          slotMoveDur = Math.max(0.28, effectiveMoveDuration * openMult);
+        } else if (isCritical) {
+          const critMult = Math.max(1.0, Math.min(2.8, settings.tempoCriticalMult ?? 1.55));
+          slotMoveDur = Math.max(0.32, effectiveMoveDuration * critMult);
+        }
+      }
+      const slotGlideDur = Math.min(glideDuration, Math.max(0.08, slotMoveDur * glideFraction));
+
       let extraPauseSec = 0;
 
       if (ann?.pauseSec !== undefined) {
@@ -260,13 +472,20 @@ export function computeTimeline(game: ParsedGame, settings: VideoSettings): Time
         }
       }
 
+      const hypotheticalDraft = buildHypotheticalReplayForMove(move, ann, settings);
+      const ghostDurationSec = hypotheticalDraft
+        ? hypotheticalDraft.steps.length * hypotheticalDraft.stepSec + 0.25
+        : 0;
+
       const coveredByStoryAudio =
         c === 0 &&
         moveStorySegs.some(
           (s) => Boolean(s.audioBase64) && move.ply >= s.startPly && move.ply <= s.endPly
         );
       if (c === 0 && settings.voiceoverEnabled && !coveredByStoryAudio && settings.voiceoverClips?.[move.ply]) {
-        extraPauseSec = Math.max(extraPauseSec, 1.8);
+        const clipDur = settings.voiceoverClipDurations?.[move.ply] ?? 1.9;
+        const neededExtra = clipDur + 0.28 - (slotMoveDur + (ghostDurationSec > 0 ? 0.14 + ghostDurationSec : 0));
+        extraPauseSec = Math.max(extraPauseSec, neededExtra, 0.25);
       }
 
       const puzzleFreezeSec =
@@ -274,21 +493,14 @@ export function computeTimeline(game: ParsedGame, settings: VideoSettings): Time
           ? Math.max(1, Math.min(8, settings.puzzleCountdownSec ?? 3))
           : 0;
 
-      const canShowGhost =
-        Boolean(settings.ghostReplayEnabled) &&
-        (move.classification === 'blunder' ||
-          move.classification === 'missed_win' ||
-          move.classification === 'mistake') &&
-        Boolean(move.analysis?.bestMoveUci && move.analysis.bestMoveUci.length >= 4) &&
-        move.analysis?.bestMoveUci !== move.uci;
-
-      const ghostDurationSec = canShowGhost ? 1.65 : 0;
-
       drafts.push({
         plyIndex: i,
         move,
+        slotMoveDur,
+        slotGlideDur,
         extraPauseSec,
         puzzleFreezeSec,
+        hypotheticalDraft,
         ghostDurationSec,
       });
     }
@@ -307,9 +519,8 @@ export function computeTimeline(game: ParsedGame, settings: VideoSettings): Time
           const dm = matching[k];
           const bodySpan =
             dm.ghostDurationSec > 0
-              ? effectiveMoveDuration + 0.12 + dm.ghostDurationSec
-              : effectiveMoveDuration;
-          // Exclude initial puzzle freeze on first move so narration begins as move begins
+              ? dm.slotMoveDur + 0.14 + dm.ghostDurationSec
+              : dm.slotMoveDur;
           const freeze = k === 0 ? 0 : dm.puzzleFreezeSec;
           activeSpanSec += freeze + bodySpan + dm.extraPauseSec;
         }
@@ -327,11 +538,34 @@ export function computeTimeline(game: ParsedGame, settings: VideoSettings): Time
     for (const dm of drafts) {
       const startSec = cursor;
       const moveBeginSec = startSec + dm.puzzleFreezeSec;
-      const glideEndSec = moveBeginSec + glideDuration;
-      const landDoneSec = moveBeginSec + effectiveMoveDuration;
-      const ghostStartSec = dm.ghostDurationSec > 0 ? landDoneSec + 0.12 : undefined;
+      const glideEndSec = moveBeginSec + dm.slotGlideDur;
+      const landDoneSec = moveBeginSec + dm.slotMoveDur;
+      const ghostStartSec = dm.ghostDurationSec > 0 ? landDoneSec + 0.14 : undefined;
       const ghostEndSec =
         ghostStartSec !== undefined ? ghostStartSec + dm.ghostDurationSec : undefined;
+
+      let hypotheticalReplay: HypotheticalReplayPlan | undefined;
+      if (dm.hypotheticalDraft && ghostStartSec !== undefined && ghostEndSec !== undefined) {
+        const sDur = dm.hypotheticalDraft.stepSec;
+        const sGlide = Math.min(0.65, Math.max(0.18, sDur * 0.56));
+        const timedSteps: HypotheticalStep[] = dm.hypotheticalDraft.steps.map((rawStep, idx) => {
+          const stStart = ghostStartSec + idx * sDur;
+          return {
+            ...rawStep,
+            startSec: stStart,
+            glideEndSec: stStart + sGlide,
+            endSec: stStart + sDur,
+          };
+        });
+        hypotheticalReplay = {
+          anchorMode: dm.hypotheticalDraft.anchorMode,
+          startSec: ghostStartSec,
+          endSec: ghostEndSec,
+          stepSec: sDur,
+          steps: timedSteps,
+        };
+      }
+
       const endSec = (ghostEndSec ?? landDoneSec) + dm.extraPauseSec;
 
       moveSlots.push({
@@ -341,8 +575,10 @@ export function computeTimeline(game: ParsedGame, settings: VideoSettings): Time
         startSec,
         moveBeginSec,
         glideEndSec,
+        landDoneSec,
         ghostStartSec,
         ghostEndSec,
+        hypotheticalReplay,
         endSec,
         extraPauseSec: dm.extraPauseSec,
         puzzleFreezeSec: dm.puzzleFreezeSec,
@@ -401,13 +637,21 @@ export function computeTimeline(game: ParsedGame, settings: VideoSettings): Time
   const firstCh = chapters[0];
   const movesEnd = cursor;
   const baseOutroDur = Math.max(0, settings.outroDurationSec);
-  const effectiveOutroDur =
+  let effectiveOutroDur =
     settings.voiceoverEnabled && outroSeg?.audioDurationSec
       ? Math.max(baseOutroDur, outroSeg.audioDurationSec + 0.42)
       : outroSeg && baseOutroDur <= 0 && outroSeg.text.trim()
       ? 2.8
       : baseOutroDur;
-  const totalDuration = Math.max(1.5, movesEnd + effectiveOutroDur);
+  if (settings.voiceoverEnabled && settings.outroAudioBase64 && settings.outroAudioDurationSec) {
+    effectiveOutroDur = Math.max(effectiveOutroDur, settings.outroAudioDurationSec + 0.42);
+  }
+  const outroCardEnd = movesEnd + effectiveOutroDur;
+  const endScreenDur = settings.youtubeEndScreenEnabled
+    ? Math.max(3.5, Math.min(14, settings.endScreenDurationSec ?? 6))
+    : 0;
+  const endScreenStartSec = endScreenDur > 0 ? outroCardEnd : undefined;
+  const totalDuration = Math.max(1.5, outroCardEnd + endScreenDur);
 
   if (outroSeg && effectiveOutroDur > 0.05) {
     storyAnchors.push({
@@ -418,7 +662,7 @@ export function computeTimeline(game: ParsedGame, settings: VideoSettings): Time
       startPly: outroSeg.startPly,
       endPly: outroSeg.endPly,
       startSec: movesEnd,
-      endSec: totalDuration,
+      endSec: outroCardEnd,
       audioBase64: outroSeg.audioBase64,
       audioDurationSec: outroSeg.audioDurationSec,
     });
@@ -428,6 +672,8 @@ export function computeTimeline(game: ParsedGame, settings: VideoSettings): Time
     hookEnd,
     introEnd,
     movesEnd,
+    outroCardEnd,
+    endScreenStartSec,
     totalDuration,
     effectiveMoveDuration,
     clipStartIdx: firstCh?.clipStartIdx ?? 0,
@@ -1944,9 +2190,11 @@ export function renderVideoFrame(
   // Determine active timeline phase & chapter
   const inViralHook = timeline.hookEnd > 0 && timeSec < timeline.hookEnd;
   const inIntro = !inViralHook && timeSec < timeline.introEnd;
-  const inOutro = timeSec >= timeline.movesEnd;
+  const inEndScreen =
+    timeline.endScreenStartSec !== undefined && timeSec >= timeline.endScreenStartSec;
+  const inOutro = timeSec >= timeline.movesEnd && !inEndScreen;
   const activeTransition =
-    !inViralHook && !inIntro && !inOutro
+    !inViralHook && !inIntro && !inOutro && !inEndScreen
       ? timeline.chapterTransitions.find((tr) => timeSec >= tr.startSec && timeSec < tr.endSec) || null
       : null;
 
@@ -1958,9 +2206,11 @@ export function renderVideoFrame(
   let inPuzzleFreeze = false;
   let puzzleRemainingSec = 0;
   let inGhostReplay = false;
-  let ghostLocalT = 0;
+  let activeHypStep: HypotheticalStep | null = null;
+  let activeHypStepIdx = -1;
+  let hypStepLocalT = 0;
 
-  if (!inViralHook && !inIntro && !inOutro && !activeTransition && timeline.moveSlots.length > 0) {
+  if (!inViralHook && !inIntro && !inOutro && !inEndScreen && !activeTransition && timeline.moveSlots.length > 0) {
     for (let i = 0; i < timeline.moveSlots.length; i++) {
       const s = timeline.moveSlots[i];
       if (timeSec >= s.startSec && timeSec < s.endSec) {
@@ -1981,18 +2231,29 @@ export function renderVideoFrame(
         const glideSpan = Math.max(0.08, activeSlot.glideEndSec - activeSlot.moveBeginSec);
         moveLocalT = Math.min(1, slotElapsed / glideSpan);
         if (
-          activeSlot.ghostStartSec !== undefined &&
-          activeSlot.ghostEndSec !== undefined &&
-          timeSec >= activeSlot.ghostStartSec &&
-          timeSec < activeSlot.ghostEndSec
+          activeSlot.hypotheticalReplay &&
+          timeSec >= activeSlot.hypotheticalReplay.startSec &&
+          timeSec < activeSlot.hypotheticalReplay.endSec
         ) {
           inGhostReplay = true;
-          const ghostGlide = Math.max(0.25, (activeSlot.ghostEndSec - activeSlot.ghostStartSec) * 0.62);
-          ghostLocalT = Math.min(1, (timeSec - activeSlot.ghostStartSec) / ghostGlide);
+          const steps = activeSlot.hypotheticalReplay.steps;
+          let foundIdx = steps.length - 1;
+          for (let k = 0; k < steps.length; k++) {
+            if (timeSec < steps[k].endSec) {
+              foundIdx = k;
+              break;
+            }
+          }
+          activeHypStepIdx = Math.max(0, foundIdx);
+          activeHypStep = steps[activeHypStepIdx] || null;
+          if (activeHypStep) {
+            const stGlide = Math.max(0.12, activeHypStep.glideEndSec - activeHypStep.startSec);
+            hypStepLocalT = Math.max(0, Math.min(1, (timeSec - activeHypStep.startSec) / stGlide));
+          }
         }
       }
     }
-  } else if (inOutro && timeline.moveSlots.length > 0) {
+  } else if ((inOutro || inEndScreen) && timeline.moveSlots.length > 0) {
     const lastSlot = timeline.moveSlots[timeline.moveSlots.length - 1];
     activeMoveIndex = lastSlot.plyIndex;
     activeSlot = lastSlot;
@@ -2388,8 +2649,129 @@ export function renderVideoFrame(
     }
   }
 
-  // 6. Render Pieces with Smooth Animation Interpolation
-  if (inViralHook || inIntro || activeTransition || inPuzzleFreeze || !activeMove || moveLocalT >= 1) {
+  // 6. Render Pieces with Smooth Animation Interpolation (or Full Multi-Move Hypothetical Line Replay!)
+  if (inGhostReplay && activeSlot?.hypotheticalReplay && activeHypStep) {
+    const hypPieces = fenToPiecesMap(activeHypStep.beforeFen);
+    const he = easeInOutCubic(hypStepLocalT);
+
+    // Highlight current hypothetical move origin & destination
+    const hfG = squareToGrid(activeHypStep.from, settings.boardFlipped);
+    const htG = squareToGrid(activeHypStep.to, settings.boardFlipped);
+    ctx.save();
+    ctx.fillStyle = 'rgba(16, 185, 129, 0.28)';
+    ctx.fillRect(
+      renderBoardX + hfG.col * squareSize,
+      renderBoardY + hfG.row * squareSize,
+      squareSize,
+      squareSize
+    );
+    ctx.fillStyle = 'rgba(6, 182, 212, 0.34)';
+    ctx.fillRect(
+      renderBoardX + htG.col * squareSize,
+      renderBoardY + htG.row * squareSize,
+      squareSize,
+      squareSize
+    );
+    ctx.restore();
+
+    for (const [sq, p] of hypPieces.entries()) {
+      if (sq === activeHypStep.from) continue;
+      if (sq === activeHypStep.to) {
+        const g = squareToGrid(sq, settings.boardFlipped);
+        const fade = Math.max(0, 1 - he * 1.45);
+        if (fade > 0.02) {
+          drawChessPieceOnCanvas(
+            ctx,
+            p.type,
+            p.color,
+            renderBoardX + g.col * squareSize,
+            renderBoardY + g.row * squareSize,
+            squareSize,
+            settings.pieceTheme,
+            fade
+          );
+        }
+        continue;
+      }
+      const g = squareToGrid(sq, settings.boardFlipped);
+      drawChessPieceOnCanvas(
+        ctx,
+        p.type,
+        p.color,
+        renderBoardX + g.col * squareSize,
+        renderBoardY + g.row * squareSize,
+        squareSize,
+        settings.pieceTheme,
+        0.92
+      );
+    }
+
+    const hx = renderBoardX + (hfG.col + (htG.col - hfG.col) * he) * squareSize;
+    const hy = renderBoardY + (hfG.row + (htG.row - hfG.row) * he) * squareSize;
+    ctx.save();
+    ctx.shadowColor = '#10B981';
+    ctx.shadowBlur = 16 * scale;
+    const drawHypType: PieceType =
+      activeHypStep.promotion && he > 0.85 ? activeHypStep.promotion : activeHypStep.piece;
+    drawChessPieceOnCanvas(
+      ctx,
+      drawHypType,
+      activeHypStep.color,
+      hx,
+      hy,
+      squareSize,
+      settings.pieceTheme,
+      1
+    );
+    ctx.restore();
+
+    // Draw numbered dashed arrows for the whole hypothetical variation
+    const steps = activeSlot.hypotheticalReplay.steps;
+    for (let k = 0; k < steps.length; k++) {
+      const st = steps[k];
+      const isCurrent = k === activeHypStepIdx;
+      const isPast = k < activeHypStepIdx;
+      drawCanvasBoardArrow(
+        ctx,
+        {
+          from: st.from,
+          to: st.to,
+          color: isCurrent ? 'green' : isPast ? 'cyan' : 'blue',
+          dashed: !isCurrent,
+          label: steps.length > 1 ? String(k + 1) : '✓',
+        },
+        renderBoardX,
+        renderBoardY,
+        squareSize,
+        settings.boardFlipped,
+        isCurrent ? 0.96 : isPast ? 0.42 : 0.62
+      );
+    }
+
+    // Subtle emerald tactical border & top badge inside clipped board
+    ctx.save();
+    ctx.strokeStyle = 'rgba(16, 185, 129, 0.78)';
+    ctx.lineWidth = Math.max(3, 4 * scale);
+    ctx.strokeRect(renderBoardX + 1.5, renderBoardY + 1.5, boardSize - 3, boardSize - 3);
+
+    const pillText = `WHAT IF · ${activeHypStepIdx + 1}/${steps.length} · ${activeHypStep.san}`;
+    ctx.font = `800 ${Math.round(11.5 * scale)}px "JetBrains Mono", monospace`;
+    const pillW = Math.min(boardSize * 0.8, ctx.measureText(pillText).width + 24 * scale);
+    const pillH = Math.round(24 * scale);
+    const px = renderBoardX + (boardSize - pillW) / 2;
+    const py = renderBoardY + Math.round(8 * scale);
+    ctx.fillStyle = 'rgba(6, 78, 59, 0.92)';
+    ctx.strokeStyle = '#34D399';
+    ctx.lineWidth = 1.2;
+    drawRoundedRect(ctx, px, py, pillW, pillH, pillH / 2);
+    ctx.fill();
+    ctx.stroke();
+    ctx.fillStyle = '#ECFDF5';
+    ctx.textAlign = 'center';
+    ctx.textBaseline = 'middle';
+    ctx.fillText(pillText, px + pillW / 2, py + pillH / 2 + 0.5);
+    ctx.restore();
+  } else if (inViralHook || inIntro || activeTransition || inPuzzleFreeze || !activeMove || moveLocalT >= 1) {
     const map =
       inViralHook || inIntro || activeTransition || inPuzzleFreeze
         ? fenToPiecesMap(currentBoardFen)
@@ -2502,44 +2884,6 @@ export function renderVideoFrame(
     }
   }
 
-  // What-If Ghost Replay (Blunder/Missed Win best-move ghostly demonstration)
-  if (inGhostReplay && activeMove?.analysis?.bestMoveUci && activeMove.analysis.bestMoveUci.length >= 4) {
-    const bestFrom = activeMove.analysis.bestMoveUci.slice(0, 2);
-    const bestTo = activeMove.analysis.bestMoveUci.slice(2, 4);
-    const ghostPiece = piecesBefore.get(bestFrom);
-    drawCanvasBoardArrow(
-      ctx,
-      { from: bestFrom, to: bestTo, color: 'green', dashed: true, label: '✓' },
-      renderBoardX,
-      renderBoardY,
-      squareSize,
-      settings.boardFlipped,
-      0.92
-    );
-    if (ghostPiece && /^[a-h][1-8]$/.test(bestFrom) && /^[a-h][1-8]$/.test(bestTo)) {
-      const gf = squareToGrid(bestFrom, settings.boardFlipped);
-      const gt = squareToGrid(bestTo, settings.boardFlipped);
-      const ge = easeInOutCubic(ghostLocalT);
-      const gx = renderBoardX + (gf.col + (gt.col - gf.col) * ge) * squareSize;
-      const gy = renderBoardY + (gf.row + (gt.row - gf.row) * ge) * squareSize;
-
-      ctx.save();
-      ctx.shadowColor = '#10B981';
-      ctx.shadowBlur = 16 * scale;
-      drawChessPieceOnCanvas(
-        ctx,
-        ghostPiece.type,
-        ghostPiece.color,
-        gx,
-        gy,
-        squareSize,
-        settings.pieceTheme,
-        0.68
-      );
-      ctx.restore();
-    }
-  }
-
   // Spotlight Focus Dimming around active square
   if (activeAnn?.spotlight && visibleMove && !inViralHook && !inIntro && !activeTransition && !inOutro && !inPuzzleFreeze) {
     const focusSq =
@@ -2618,10 +2962,15 @@ export function renderVideoFrame(
   let commentaryStyle: CaptionBgStyle = settings.captionBgStyle || tpl.captionBgStyle || 'dark';
   let countdownPill: string | undefined;
 
-  if (inGhostReplay && activeMove?.analysis?.bestMoveSan) {
-    commentaryTitle = 'WHAT IF? BETTER MOVE';
-    commentaryBody = `Stronger was ${activeMove.analysis.bestMoveSan} instead of ${activeMove.san}!`;
-    commentaryStyle = 'gold';
+  if (inGhostReplay && activeSlot?.hypotheticalReplay) {
+    const hPlan = activeSlot.hypotheticalReplay;
+    const seqText = hPlan.steps.map((s) => s.san).join(' → ');
+    commentaryTitle =
+      hPlan.anchorMode === 'before'
+        ? `WHAT IF · BETTER LINE (${activeHypStepIdx + 1}/${hPlan.steps.length})`
+        : `WHAT IF · FOLLOW-UP (${activeHypStepIdx + 1}/${hPlan.steps.length})`;
+    commentaryBody = seqText;
+    commentaryStyle = 'emerald';
   } else if (inPuzzleFreeze && activeMove) {
     const toMoveSide = activeMove.color === 'w' ? 'White to move' : 'Black to move';
     commentaryTitle = `PUZZLE HOOK · ${toMoveSide.toUpperCase()}`;
@@ -2630,7 +2979,7 @@ export function renderVideoFrame(
       `Can you spot the critical continuation here? Solution in ${puzzleRemainingSec}...`;
     commentaryStyle = 'gold';
     countdownPill = `${puzzleRemainingSec}s`;
-  } else if (activeAnn?.caption?.trim() && visibleMove && !inViralHook && !inIntro && !inOutro && !activeTransition) {
+  } else if (activeAnn?.caption?.trim() && visibleMove && !inViralHook && !inIntro && !inOutro && !inEndScreen && !activeTransition) {
     commentaryTitle = `${visibleMove.moveNumber}${visibleMove.color === 'w' ? '.' : '...'} ${visibleMove.san}`;
     commentaryBody = activeAnn.caption.trim();
   } else if (
@@ -2641,6 +2990,7 @@ export function renderVideoFrame(
     !inViralHook &&
     !inIntro &&
     !inOutro &&
+    !inEndScreen &&
     !activeTransition
   ) {
     commentaryTitle = activeStoryAnchor.title.trim() || commentaryTitle;
@@ -2655,19 +3005,20 @@ export function renderVideoFrame(
     !inViralHook &&
     !inIntro &&
     !inOutro &&
+    !inEndScreen &&
     !activeTransition &&
     activeGame.openingName
   ) {
     commentaryTitle = `OPENING · ${activeGame.eco}`;
     commentaryBody = activeGame.openingName;
-  } else if (settings.guessTheEloMode && !inViralHook && !inIntro && !inOutro && !activeTransition) {
+  } else if (settings.guessTheEloMode && !inViralHook && !inIntro && !inOutro && !inEndScreen && !activeTransition) {
     commentaryTitle = 'GUESS THE ELO!';
     commentaryBody = `Options: ${settings.guessTheEloChoices || '800 · 1500 · 2400'} — Revealed at the end!`;
     commentaryStyle = 'gold';
   }
 
   // Optional On-Board Overlay (only when user explicitly picks overlay mode)
-  if (placement === 'overlay' && commentaryBody && !inViralHook && !inIntro && !inOutro && !activeTransition) {
+  if (placement === 'overlay' && commentaryBody && !inViralHook && !inIntro && !inOutro && !inEndScreen && !activeTransition) {
     const capAlpha = inPuzzleFreeze || inGhostReplay ? 1 : Math.min(1, slotElapsed / 0.2);
     drawCaptionCallout(
       ctx,
@@ -2841,7 +3192,23 @@ export function renderVideoFrame(
       ctx.restore();
     }
 
-    let nextY = botY + cardH + Math.round(12 * scale);
+    let nextY = botY + cardH + Math.round(10 * scale);
+    if (settings.showWinPercentMeter) {
+      const wpH = Math.round(24 * scale);
+      drawWinPercentMeter(
+        ctx,
+        boardX,
+        nextY,
+        boardSize,
+        wpH,
+        whitePct,
+        currentEvalCp,
+        currentEvalMate,
+        scale,
+        tpl.accentColor
+      );
+      nextY += wpH + Math.round(8 * scale);
+    }
     if (settings.showHeartbeatMeter && isVertical) {
       const hbH = Math.round(32 * scale);
       drawHeartbeatWidget(ctx, boardX, nextY, boardSize, hbH, dynamicBpm, tpl.accentColor, scale, timeSec);
@@ -2862,13 +3229,23 @@ export function renderVideoFrame(
         scale,
         tpl.accentColor
       );
-      nextY += banH + Math.round(12 * scale);
+      nextY += banH + Math.round(10 * scale);
     }
 
     // Dedicated Commentary Card cleanly OUTSIDE chessboard bottom
-    if (placement === 'panel' && commentaryBody && !inViralHook && !inIntro && !inOutro && !activeTransition) {
-      const availH = height - nextY - Math.round(18 * scale);
-      const commH = Math.min(Math.round(isVertical ? 132 * scale : 94 * scale), availH);
+    const wantCommentVert =
+      placement === 'panel' && commentaryBody && !inViralHook && !inIntro && !inOutro && !inEndScreen && !activeTransition;
+    const wantEvalVert =
+      Boolean(settings.showLiveEvalGraph) &&
+      activeGame.moves.some((m) => m.evalCp !== undefined || m.evalMate !== undefined) &&
+      !inViralHook &&
+      !inIntro &&
+      !inEndScreen;
+
+    if (wantCommentVert) {
+      const availH = height - nextY - Math.round(16 * scale);
+      const maxCommH = wantEvalVert && availH > 130 * scale ? Math.round(availH * 0.52) : Math.round(isVertical ? 132 * scale : 94 * scale);
+      const commH = Math.min(maxCommH, availH);
       if (commH >= 48 * scale) {
         drawDedicatedCommentaryCard(
           ctx,
@@ -2885,6 +3262,32 @@ export function renderVideoFrame(
           inPuzzleFreeze || inGhostReplay ? 1 : Math.min(1, slotElapsed / 0.2),
           countdownPill
         );
+        nextY += commH + Math.round(8 * scale);
+      }
+    }
+
+    if (wantEvalVert) {
+      const availEvH = Math.min(Math.round(84 * scale), height - nextY - Math.round(14 * scale));
+      if (availEvH >= 44 * scale) {
+        ctx.save();
+        ctx.fillStyle = 'rgba(18, 21, 28, 0.88)';
+        ctx.strokeStyle = 'rgba(255, 255, 255, 0.10)';
+        ctx.lineWidth = 1;
+        drawRoundedRect(ctx, boardX, nextY, boardSize, availEvH, 8 * scale);
+        ctx.fill();
+        ctx.stroke();
+        drawMiniEvalGraph(
+          ctx,
+          boardX + 12 * scale,
+          nextY + 20 * scale,
+          boardSize - 24 * scale,
+          availEvH - 28 * scale,
+          activeGame.moves,
+          visibleMoveIndex,
+          tpl.accentColor,
+          scale
+        );
+        ctx.restore();
       }
     }
   } else {
@@ -2946,9 +3349,26 @@ export function renderVideoFrame(
       bottomPlayer.matAdv
     );
 
-    let cursorY = boardY + Math.round(192 * scale);
+    let cursorY = boardY + Math.round(190 * scale);
+    if (settings.showWinPercentMeter) {
+      const wpH = Math.round(25 * scale);
+      drawWinPercentMeter(
+        ctx,
+        panelX,
+        cursorY,
+        panelW,
+        wpH,
+        whitePct,
+        currentEvalCp,
+        currentEvalMate,
+        scale,
+        tpl.accentColor
+      );
+      cursorY += wpH + Math.round(8 * scale);
+    }
+
     if (settings.showMoveBanner) {
-      const banH = Math.round(60 * scale);
+      const banH = Math.round(58 * scale);
       drawMoveBanner(
         ctx,
         panelX,
@@ -2961,13 +3381,13 @@ export function renderVideoFrame(
         scale,
         tpl.accentColor
       );
-      cursorY += banH + Math.round(10 * scale);
+      cursorY += banH + Math.round(8 * scale);
     }
 
     if (settings.showHeartbeatMeter) {
-      const hbH = Math.round(34 * scale);
+      const hbH = Math.round(32 * scale);
       drawHeartbeatWidget(ctx, panelX, cursorY, panelW, hbH, dynamicBpm, tpl.accentColor, scale, timeSec);
-      cursorY += hbH + Math.round(10 * scale);
+      cursorY += hbH + Math.round(8 * scale);
     }
 
     const panelBottom = boardY + boardSize;
@@ -2979,14 +3399,15 @@ export function renderVideoFrame(
       !inViralHook &&
       !inIntro &&
       !inOutro &&
+      !inEndScreen &&
       !activeTransition &&
       commentaryBody.length > 0;
 
     if (hasCommentaryToShow && remainingH > 68 * scale) {
       const commH =
-        settings.cleanFocusMode || remainingH < 185 * scale
+        settings.cleanFocusMode || remainingH < 175 * scale
           ? remainingH
-          : Math.round(Math.min(134 * scale, remainingH * 0.48));
+          : Math.round(Math.min(128 * scale, remainingH * 0.46));
       drawDedicatedCommentaryCard(
         ctx,
         panelX,
@@ -3006,7 +3427,13 @@ export function renderVideoFrame(
     }
 
     const telemetryH = panelBottom - cursorY;
-    if (!settings.cleanFocusMode && telemetryH > 72 * scale) {
+    const hasEvals = activeGame.moves.some((m) => m.evalCp !== undefined || m.evalMate !== undefined);
+    const shouldShowEvalGraph =
+      settings.showLiveEvalGraph !== undefined
+        ? settings.showLiveEvalGraph
+        : tpl.layoutStyle === 'analysis' || tpl.layoutStyle === 'editorial' || tpl.layoutStyle === 'masterclass';
+
+    if (!settings.cleanFocusMode && telemetryH > 70 * scale) {
       ctx.save();
       ctx.fillStyle = 'rgba(18, 21, 28, 0.85)';
       ctx.strokeStyle = 'rgba(255, 255, 255, 0.08)';
@@ -3015,10 +3442,7 @@ export function renderVideoFrame(
       ctx.fill();
       ctx.stroke();
 
-      if (
-        (tpl.layoutStyle === 'analysis' || tpl.layoutStyle === 'editorial' || tpl.layoutStyle === 'masterclass') &&
-        activeGame.moves.some((m) => m.evalCp !== undefined || m.evalMate !== undefined)
-      ) {
+      if (shouldShowEvalGraph && hasEvals) {
         drawMiniEvalGraph(
           ctx,
           panelX + 14 * scale,
@@ -3067,6 +3491,7 @@ export function renderVideoFrame(
     !inViralHook &&
     !inIntro &&
     !inOutro &&
+    !inEndScreen &&
     !activeTransition &&
     visibleMoveIndex >= 0
   ) {
@@ -3349,7 +3774,7 @@ export function renderVideoFrame(
   }
 
   // 11. Outro Result Card (with Guess-the-Elo Reveal + Series Score + YouTube Subscribe CTA)
-  if (inOutro && timeline.totalDuration > timeline.movesEnd) {
+  if (inOutro && timeline.outroCardEnd > timeline.movesEnd) {
     const outroElapsed = timeSec - timeline.movesEnd;
     const fadeIn = Math.min(1, outroElapsed / 0.45);
     const hasAnalyzed =
@@ -3481,8 +3906,73 @@ export function renderVideoFrame(
     ctx.restore();
   }
 
+  // 11B. Dedicated YouTube End Screen Slate (2 Watch-Next Video Slots + Subscribe Avatar + Match Highlights)
+  if (inEndScreen && timeline.endScreenStartSec !== undefined) {
+    renderYoutubeEndScreenSlate(
+      ctx,
+      width,
+      height,
+      timeSec,
+      timeline.endScreenStartSec,
+      activeGame,
+      settings,
+      assets.logoImage,
+      tpl.accentColor,
+      scale
+    );
+  }
+
+  // 12. Burn-in Kinetic Word-by-Word Subtitles (synced across audio story segments or custom captions)
+  if (settings.burnInCaptionsEnabled && !inViralHook && !inEndScreen && !activeTransition) {
+    let kineticText = '';
+    let kineticProgress = 0.5;
+
+    if (activeStoryAnchor && activeStoryAnchor.text.trim()) {
+      kineticText = activeStoryAnchor.text.trim();
+      const spokenSpan = Math.max(
+        0.5,
+        activeStoryAnchor.audioDurationSec || activeStoryAnchor.endSec - activeStoryAnchor.startSec
+      );
+      kineticProgress = Math.max(
+        0,
+        Math.min(1, (timeSec - activeStoryAnchor.startSec) / spokenSpan)
+      );
+    } else if (activeAnn?.caption?.trim() && visibleMove && activeSlot) {
+      kineticText = activeAnn.caption.trim();
+      const span = Math.max(0.4, activeSlot.endSec - activeSlot.startSec);
+      kineticProgress = Math.max(0, Math.min(1, (timeSec - activeSlot.startSec) / span));
+    } else if (
+      settings.burnInCaptionSource === 'include_engine' &&
+      visibleMove?.analysis &&
+      activeSlot
+    ) {
+      kineticText = (
+        visibleMove.analysis.tacticalIdeaEn ||
+        visibleMove.analysis.explanationEn ||
+        ''
+      ).trim();
+      const span = Math.max(0.4, activeSlot.endSec - activeSlot.startSec);
+      kineticProgress = Math.max(0, Math.min(1, (timeSec - activeSlot.startSec) / span));
+    }
+
+    if (kineticText) {
+      drawBurnInKineticSubtitle(
+        ctx,
+        width,
+        height,
+        kineticText,
+        kineticProgress,
+        settings.burnInCaptionStyle || 'karaoke_gold',
+        settings.burnInCaptionPosition || 'bottom',
+        settings.burnInCaptionSize || 'md',
+        tpl.accentColor,
+        scale
+      );
+    }
+  }
+
   // Custom Transparent Logo (floating smoothly across the entire video frame or pinned)
-  if (!inViralHook && !activeTransition) {
+  if (!inViralHook && !activeTransition && !inEndScreen) {
     drawCustomLogo(
       ctx,
       settings,
@@ -3652,6 +4142,69 @@ function drawMoveBanner(
   ctx.restore();
 }
 
+function drawWinPercentMeter(
+  ctx: CanvasRenderingContext2D,
+  x: number,
+  y: number,
+  w: number,
+  h: number,
+  whitePct: number,
+  evalCp: number | undefined,
+  evalMate: number | undefined,
+  scale: number,
+  accent: string
+) {
+  const clampedW = Math.max(2, Math.min(98, whitePct));
+  const blackPct = 100 - clampedW;
+  ctx.save();
+  ctx.fillStyle = '#141822';
+  ctx.strokeStyle = 'rgba(255, 255, 255, 0.14)';
+  ctx.lineWidth = 1;
+  drawRoundedRect(ctx, x, y, w, h, h / 2);
+  ctx.fill();
+  ctx.stroke();
+
+  ctx.save();
+  drawRoundedRect(ctx, x + 1, y + 1, w - 2, h - 2, (h - 2) / 2);
+  ctx.clip();
+  const splitX = x + ((w - 2) * clampedW) / 100;
+  ctx.fillStyle = '#F3F4F6';
+  ctx.fillRect(x, y, splitX - x, h);
+  ctx.fillStyle = '#1E2433';
+  ctx.fillRect(splitX, y, x + w - splitX, h);
+  ctx.restore();
+
+  ctx.font = `800 ${Math.round(10.5 * scale)}px "JetBrains Mono", monospace`;
+  ctx.textBaseline = 'middle';
+  const midY = y + h / 2 + 0.5;
+
+  if (clampedW >= 18) {
+    ctx.fillStyle = '#0B0D11';
+    ctx.textAlign = 'left';
+    ctx.fillText(`W ${Math.round(clampedW)}%`, x + Math.round(10 * scale), midY);
+  }
+  if (blackPct >= 18) {
+    ctx.fillStyle = '#F3F4F6';
+    ctx.textAlign = 'right';
+    ctx.fillText(`${Math.round(blackPct)}% B`, x + w - Math.round(10 * scale), midY);
+  }
+
+  const evalStr = formatEval(evalCp, evalMate);
+  const pillW = Math.round(52 * scale);
+  const pillH = h - 4;
+  const px = x + w / 2 - pillW / 2;
+  ctx.fillStyle = '#0B0D11';
+  ctx.strokeStyle = accent;
+  ctx.lineWidth = 1.1;
+  drawRoundedRect(ctx, px, y + 2, pillW, pillH, pillH / 2);
+  ctx.fill();
+  ctx.stroke();
+  ctx.fillStyle = accent;
+  ctx.textAlign = 'center';
+  ctx.fillText(evalStr, x + w / 2, midY);
+  ctx.restore();
+}
+
 function drawMiniEvalGraph(
   ctx: CanvasRenderingContext2D,
   x: number,
@@ -3665,9 +4218,16 @@ function drawMiniEvalGraph(
 ) {
   ctx.save();
   ctx.fillStyle = '#9CA3AF';
-  ctx.font = `600 ${Math.round(11 * scale)}px "Plus Jakarta Sans", sans-serif`;
+  ctx.font = `600 ${Math.round(10.5 * scale)}px "Plus Jakarta Sans", sans-serif`;
   ctx.textAlign = 'left';
-  ctx.fillText('Stockfish Evaluation Curve', x, y - 8 * scale);
+  ctx.fillText('Live Advantage Curve', x, y - 6 * scale);
+
+  const curMove = activeIndex >= 0 ? moves[activeIndex] : undefined;
+  const curEvalStr = curMove ? formatEval(curMove.evalCp, curMove.evalMate) : '0.0';
+  ctx.fillStyle = accent;
+  ctx.font = `700 ${Math.round(10.5 * scale)}px "JetBrains Mono", monospace`;
+  ctx.textAlign = 'right';
+  ctx.fillText(curEvalStr, x + w, y - 6 * scale);
 
   const midY = y + h / 2;
   ctx.strokeStyle = 'rgba(255,255,255,0.14)';
@@ -3678,6 +4238,8 @@ function drawMiniEvalGraph(
   ctx.stroke();
 
   if (moves.length > 0 && activeIndex >= 0) {
+    let lastPx = x;
+    let lastPy = midY;
     ctx.beginPath();
     ctx.moveTo(x, midY);
     for (let i = 0; i <= activeIndex; i++) {
@@ -3686,11 +4248,312 @@ function drawMiniEvalGraph(
       const px = x + ((i + 1) / Math.max(1, moves.length)) * w;
       const py = y + h - (pct / 100) * h;
       ctx.lineTo(px, py);
+      lastPx = px;
+      lastPy = py;
     }
     ctx.strokeStyle = accent;
     ctx.lineWidth = 2.2 * scale;
     ctx.stroke();
+
+    // Soft shaded area under curve to baseline
+    ctx.lineTo(lastPx, midY);
+    ctx.closePath();
+    ctx.fillStyle = 'rgba(212, 168, 83, 0.16)';
+    ctx.fill();
+
+    // Glowing playhead cursor dot
+    ctx.beginPath();
+    ctx.arc(lastPx, lastPy, Math.max(3, 3.8 * scale), 0, Math.PI * 2);
+    ctx.fillStyle = '#FFFFFF';
+    ctx.shadowColor = accent;
+    ctx.shadowBlur = 8 * scale;
+    ctx.fill();
+    ctx.lineWidth = 1.6;
+    ctx.strokeStyle = accent;
+    ctx.stroke();
   }
+  ctx.restore();
+}
+
+function drawBurnInKineticSubtitle(
+  ctx: CanvasRenderingContext2D,
+  width: number,
+  height: number,
+  text: string,
+  progress: number,
+  style: 'karaoke_gold' | 'pop_box' | 'minimal_sub',
+  position: 'bottom' | 'top' | 'middle',
+  size: 'sm' | 'md' | 'lg',
+  accent: string,
+  scale: number
+) {
+  const words = text.trim().split(/\s+/).filter(Boolean);
+  if (words.length === 0) return;
+
+  const isRtl = hasArabicChars(text);
+  const sizeBase = size === 'lg' ? 23 : size === 'sm' ? 16 : 19;
+  const fontSize = Math.round(sizeBase * scale);
+  const maxWidth = width * 0.86;
+
+  // Show a rolling window of up to 14 words around active word so subtitles never cover half the screen
+  const activeWordGlobalIdx = Math.min(
+    words.length - 1,
+    Math.max(0, Math.floor(Math.max(0, Math.min(0.999, progress)) * words.length))
+  );
+  const windowSize = 14;
+  const winStart = Math.floor(activeWordGlobalIdx / windowSize) * windowSize;
+  const visibleWords = words.slice(winStart, winStart + windowSize);
+  const localActiveIdx = activeWordGlobalIdx - winStart;
+
+  ctx.save();
+  ctx.font = `800 ${fontSize}px "IBM Plex Sans Arabic", "Outfit", sans-serif`;
+  ctx.textBaseline = 'middle';
+
+  // Wrap visibleWords into up to 2 balanced lines
+  const lines: Array<{ words: Array<{ text: string; active: boolean; past: boolean; w: number }> }> = [
+    { words: [] },
+  ];
+  const spaceW = ctx.measureText(' ').width * 1.15;
+  let curLineW = 0;
+
+  for (let i = 0; i < visibleWords.length; i++) {
+    const wordText = visibleWords[i];
+    const wordW = ctx.measureText(wordText).width;
+    const item = {
+      text: wordText,
+      active: i === localActiveIdx,
+      past: i < localActiveIdx,
+      w: wordW,
+    };
+    const currentLine = lines[lines.length - 1];
+    if (currentLine.words.length > 0 && curLineW + spaceW + wordW > maxWidth && lines.length < 2) {
+      lines.push({ words: [item] });
+      curLineW = wordW;
+    } else {
+      curLineW += (currentLine.words.length > 0 ? spaceW : 0) + wordW;
+      currentLine.words.push(item);
+    }
+  }
+
+  const lineH = fontSize * 1.38;
+  const padX = Math.round(20 * scale);
+  const padY = Math.round(11 * scale);
+  const lineWidths = lines.map(
+    (ln) => ln.words.reduce((acc, wd) => acc + wd.w, 0) + Math.max(0, ln.words.length - 1) * spaceW
+  );
+  const widestLine = Math.max(...lineWidths, 80 * scale);
+  const boxW = Math.min(width * 0.92, widestLine + padX * 2);
+  const boxH = lines.length * lineH + padY * 1.6;
+  const bx = (width - boxW) / 2;
+  const by =
+    position === 'top'
+      ? Math.round(48 * scale)
+      : position === 'middle'
+      ? Math.round(height * 0.48 - boxH / 2)
+      : height - boxH - Math.round(28 * scale);
+
+  if (style !== 'minimal_sub') {
+    ctx.fillStyle = style === 'pop_box' ? 'rgba(11, 13, 17, 0.90)' : 'rgba(8, 10, 15, 0.78)';
+    ctx.strokeStyle = style === 'pop_box' ? accent : 'rgba(255, 255, 255, 0.16)';
+    ctx.lineWidth = style === 'pop_box' ? Math.max(1.8, 2 * scale) : 1;
+    ctx.shadowColor = 'rgba(0, 0, 0, 0.75)';
+    ctx.shadowBlur = 16 * scale;
+    drawRoundedRect(ctx, bx, by, boxW, boxH, 12 * scale);
+    ctx.fill();
+    ctx.shadowColor = 'transparent';
+    ctx.stroke();
+  }
+
+  ctx.direction = isRtl ? 'rtl' : 'ltr';
+  const startCenterY = by + boxH / 2 - ((lines.length - 1) * lineH) / 2;
+
+  lines.forEach((ln, lIdx) => {
+    const lw = lineWidths[lIdx];
+    const lineY = startCenterY + lIdx * lineH;
+    // Place words sequentially in reading order (RTL starts on right, LTR starts on left)
+    let cursor = isRtl ? width / 2 + lw / 2 : width / 2 - lw / 2;
+
+    for (const wd of ln.words) {
+      const wordCenterX = isRtl ? cursor - wd.w / 2 : cursor + wd.w / 2;
+      if (wd.active && style === 'pop_box') {
+        ctx.fillStyle = accent;
+        drawRoundedRect(
+          ctx,
+          wordCenterX - wd.w / 2 - 5 * scale,
+          lineY - fontSize * 0.62,
+          wd.w + 10 * scale,
+          fontSize * 1.24,
+          6 * scale
+        );
+        ctx.fill();
+      }
+      ctx.textAlign = 'center';
+      ctx.shadowColor = 'rgba(0, 0, 0, 0.92)';
+      ctx.shadowBlur = style === 'minimal_sub' ? 10 * scale : 4 * scale;
+      ctx.fillStyle = wd.active
+        ? style === 'pop_box'
+          ? '#0B0D11'
+          : '#FACC15'
+        : wd.past
+        ? '#FFFFFF'
+        : 'rgba(243, 244, 246, 0.72)';
+      ctx.fillText(wd.text, wordCenterX, lineY);
+      cursor = isRtl ? cursor - wd.w - spaceW : cursor + wd.w + spaceW;
+    }
+  });
+  ctx.restore();
+}
+
+function renderYoutubeEndScreenSlate(
+  ctx: CanvasRenderingContext2D,
+  width: number,
+  height: number,
+  timeSec: number,
+  startSec: number,
+  game: ParsedGame,
+  settings: VideoSettings,
+  logoImage: HTMLImageElement | null,
+  accent: string,
+  scale: number
+) {
+  const elapsed = Math.max(0, timeSec - startSec);
+  const fade = Math.min(1, elapsed / 0.4);
+  const isVertical = settings.aspectRatio === '9:16';
+  const summary = game.moves.some((m) => Boolean(m.analysis))
+    ? computeGameAnalysisSummary(game)
+    : null;
+
+  ctx.save();
+  ctx.globalAlpha = fade;
+  ctx.fillStyle = 'rgba(7, 9, 14, 0.94)';
+  ctx.fillRect(0, 0, width, height);
+
+  // Header Match Highlights Strip
+  ctx.textAlign = 'center';
+  ctx.fillStyle = accent;
+  ctx.font = `800 ${Math.round(13 * scale)}px "JetBrains Mono", monospace`;
+  ctx.fillText('MATCH RECAP & NEXT EPISODE', width / 2, Math.round(44 * scale));
+
+  ctx.fillStyle = '#FFFFFF';
+  ctx.font = `800 ${Math.round((isVertical ? 24 : 30) * scale)}px "IBM Plex Sans Arabic", "Outfit", sans-serif`;
+  ctx.fillText(settings.videoTitle.slice(0, 34), width / 2, Math.round(78 * scale));
+
+  if (summary) {
+    const bestTxt = summary.bestMoveOfGame
+      ? `!! Best Move: ${summary.bestMoveOfGame.moveNumber}${summary.bestMoveOfGame.color === 'w' ? '.' : '..'}${summary.bestMoveOfGame.san}`
+      : `Accuracy: ${summary.white.accuracy}% vs ${summary.black.accuracy}%`;
+    const blTxt = summary.biggestMistake
+      ? `?? Turning Point: ${summary.biggestMistake.moveNumber}${summary.biggestMistake.color === 'w' ? '.' : '..'}${summary.biggestMistake.san}`
+      : `Result: ${game.result}`;
+    ctx.fillStyle = '#E5E7EB';
+    ctx.font = `600 ${Math.round(13 * scale)}px "JetBrains Mono", monospace`;
+    ctx.fillText(`${bestTxt}   ·   ${blTxt}`, width / 2, Math.round(112 * scale));
+  }
+
+  // Two 16:9 YouTube End Screen "Watch Next" Video Cards
+  const leftLabel = (settings.endScreenLeftLabel?.trim() || 'NEXT BRILLIANT GAME').slice(0, 32);
+  const rightLabel = (settings.endScreenRightLabel?.trim() || 'BEST CHESS TRAPS').slice(0, 32);
+  const boxW = isVertical ? width * 0.78 : width * 0.34;
+  const boxH = Math.round((boxW * 9) / 16);
+
+  const drawVideoSlot = (bx: number, by: number, titleText: string, tag: string) => {
+    ctx.save();
+    ctx.fillStyle = 'rgba(18, 22, 32, 0.92)';
+    ctx.strokeStyle = accent;
+    ctx.lineWidth = Math.max(1.5, 2 * scale);
+    ctx.setLineDash([8 * scale, 6 * scale]);
+    drawRoundedRect(ctx, bx, by, boxW, boxH, 12 * scale);
+    ctx.fill();
+    ctx.stroke();
+    ctx.setLineDash([]);
+
+    // Play circle inside placeholder frame
+    const pr = Math.round(22 * scale);
+    const pcx = bx + boxW / 2;
+    const pcy = by + boxH * 0.44;
+    ctx.fillStyle = 'rgba(212, 168, 83, 0.2)';
+    ctx.beginPath();
+    ctx.arc(pcx, pcy, pr, 0, Math.PI * 2);
+    ctx.fill();
+    ctx.strokeStyle = accent;
+    ctx.lineWidth = 1.6;
+    ctx.stroke();
+
+    ctx.fillStyle = accent;
+    ctx.beginPath();
+    ctx.moveTo(pcx - 6 * scale, pcy - 9 * scale);
+    ctx.lineTo(pcx + 10 * scale, pcy);
+    ctx.lineTo(pcx - 6 * scale, pcy + 9 * scale);
+    ctx.closePath();
+    ctx.fill();
+
+    ctx.fillStyle = '#9CA3AF';
+    ctx.font = `700 ${Math.round(10 * scale)}px "JetBrains Mono", monospace`;
+    ctx.textAlign = 'center';
+    ctx.fillText(tag, pcx, by + Math.round(20 * scale));
+
+    ctx.fillStyle = '#F9FAFB';
+    ctx.direction = hasArabicChars(titleText) ? 'rtl' : 'ltr';
+    ctx.font = `700 ${Math.round(13.5 * scale)}px "IBM Plex Sans Arabic", "Outfit", sans-serif`;
+    ctx.fillText(titleText, pcx, by + boxH - Math.round(22 * scale));
+    ctx.restore();
+  };
+
+  if (isVertical) {
+    const startY = Math.round(height * 0.2);
+    drawVideoSlot((width - boxW) / 2, startY, leftLabel, 'WATCH NEXT #1');
+    drawVideoSlot((width - boxW) / 2, startY + boxH + Math.round(22 * scale), rightLabel, 'WATCH NEXT #2');
+  } else {
+    const ySlot = Math.round(height * 0.28);
+    drawVideoSlot(width * 0.08, ySlot, leftLabel, 'WATCH NEXT');
+    drawVideoSlot(width - width * 0.08 - boxW, ySlot, rightLabel, 'PLAYLIST');
+  }
+
+  // Center / Bottom Channel Avatar + Subscribe Circle Placeholder
+  const subCircleY = isVertical ? height - Math.round(150 * scale) : height - Math.round(120 * scale);
+  const avR = Math.round(36 * scale);
+  const logoSrc = logoImage ? prepareTransparentLogoSource(logoImage) : null;
+
+  ctx.save();
+  ctx.beginPath();
+  ctx.arc(width / 2, subCircleY, avR, 0, Math.PI * 2);
+  ctx.fillStyle = '#12151C';
+  ctx.fill();
+  ctx.clip();
+  if (logoSrc) {
+    ctx.drawImage(logoSrc, width / 2 - avR * 0.78, subCircleY - avR * 0.78, avR * 1.56, avR * 1.56);
+  }
+  ctx.restore();
+  ctx.beginPath();
+  ctx.arc(width / 2, subCircleY, avR, 0, Math.PI * 2);
+  ctx.strokeStyle = accent;
+  ctx.lineWidth = 2.4 * scale;
+  ctx.stroke();
+
+  const subText = (
+    settings.youtubeSubscribeText?.trim() || settings.channelWatermark?.trim() || 'SUBSCRIBE NOW'
+  ).slice(0, 36);
+  const pillW = Math.min(width * 0.72, Math.round(260 * scale));
+  const pillH = Math.round(30 * scale);
+  const px = (width - pillW) / 2;
+  const py = subCircleY + avR + Math.round(14 * scale);
+  const pulse = 0.96 + 0.04 * Math.sin(elapsed * 5.2);
+
+  ctx.save();
+  ctx.translate(width / 2, py + pillH / 2);
+  ctx.scale(pulse, pulse);
+  ctx.translate(-width / 2, -(py + pillH / 2));
+  ctx.fillStyle = '#DC2626';
+  drawRoundedRect(ctx, px, py, pillW, pillH, pillH / 2);
+  ctx.fill();
+  ctx.fillStyle = '#FFFFFF';
+  ctx.direction = hasArabicChars(subText) ? 'rtl' : 'ltr';
+  ctx.font = `800 ${Math.round(12 * scale)}px "IBM Plex Sans Arabic", "Outfit", sans-serif`;
+  ctx.textAlign = 'center';
+  ctx.textBaseline = 'middle';
+  ctx.fillText(`▶  ${subText}`, width / 2, py + pillH / 2 + 0.5);
+  ctx.restore();
+
   ctx.restore();
 }
 

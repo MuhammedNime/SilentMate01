@@ -1,6 +1,6 @@
 import React, { useMemo, useState } from 'react';
 import { Chess, type Square } from 'chess.js';
-import { Check, Copy, Cpu, Eraser, RotateCcw } from 'lucide-react';
+import { Check, Copy, Cpu, Eraser, RotateCcw, Swords } from 'lucide-react';
 import { BOARD_THEMES } from '../data/themesAndTemplates';
 import type { Translations } from '../i18n/translations';
 import { isValidFen, parsePgnOrFen } from '../services/chessService';
@@ -12,6 +12,7 @@ interface ChessToolsProps {
   lang: Language;
   appSettings: AppSettings;
   onOpenInAnalyzer: (game: ParsedGame) => void;
+  onPlayFenAgainstBot?: (fen: string) => void;
 }
 
 const PALETTE: Array<{ type: 'p' | 'n' | 'b' | 'r' | 'q' | 'k'; color: 'w' | 'b' }> = [
@@ -34,6 +35,7 @@ export const ChessTools: React.FC<ChessToolsProps> = ({
   lang,
   appSettings,
   onOpenInAnalyzer,
+  onPlayFenAgainstBot,
 }) => {
   const [fen, setFen] = useState('rnbqkbnr/pppppppp/8/8/8/8/PPPPPPPP/RNBQKBNR w KQkq - 0 1');
   const [selectedBrush, setSelectedBrush] = useState<{
@@ -289,17 +291,29 @@ export const ChessTools: React.FC<ChessToolsProps> = ({
             {!fenValid.valid ? (
               <p className="text-xs text-red-400">{fenValid.error}</p>
             ) : (
-              <button
-                type="button"
-                onClick={() => {
-                  const res = parsePgnOrFen(fen);
-                  if (res.game) onOpenInAnalyzer(res.game);
-                }}
-                className="inline-flex items-center gap-2 px-4 py-2 rounded-lg bg-[#D4A853] hover:bg-[#E2BA6A] text-[#0B0D11] text-xs font-bold cursor-pointer"
-              >
-                <Cpu className="w-4 h-4" />
-                <span>{t.actions.openInAnalyzer}</span>
-              </button>
+              <div className="flex flex-wrap items-center gap-2">
+                <button
+                  type="button"
+                  onClick={() => {
+                    const res = parsePgnOrFen(fen);
+                    if (res.game) onOpenInAnalyzer(res.game);
+                  }}
+                  className="inline-flex items-center gap-2 px-4 py-2 rounded-lg bg-[#D4A853] hover:bg-[#E2BA6A] text-[#0B0D11] text-xs font-bold cursor-pointer"
+                >
+                  <Cpu className="w-4 h-4" />
+                  <span>{t.actions.openInAnalyzer}</span>
+                </button>
+                {onPlayFenAgainstBot && (
+                  <button
+                    type="button"
+                    onClick={() => onPlayFenAgainstBot(fen)}
+                    className="inline-flex items-center gap-2 px-4 py-2 rounded-lg bg-white/10 hover:bg-white/16 text-white text-xs font-semibold cursor-pointer"
+                  >
+                    <Swords className="w-4 h-4 text-[#D4A853]" />
+                    <span>{t.nav.bots}</span>
+                  </button>
+                )}
+              </div>
             )}
           </div>
         </div>

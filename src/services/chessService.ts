@@ -275,6 +275,8 @@ export function buildParsedGameFromMoves(
   }
 
   const detected = detectOpening(sanList);
+  const openingName = headersPartial?.Opening || detected.name;
+  const ecoCode = headersPartial?.ECO || detected.eco;
   const headers: GameHeaders = {
     Event: headersPartial?.Event || 'Interactive Board Game',
     Site: headersPartial?.Site || 'SilentMate Studio',
@@ -285,8 +287,8 @@ export function buildParsedGameFromMoves(
     WhiteElo: headersPartial?.WhiteElo || '—',
     BlackElo: headersPartial?.BlackElo || '—',
     Result: result,
-    ECO: detected.eco,
-    Opening: detected.name,
+    ECO: ecoCode,
+    Opening: openingName,
     ...(initialFen !== STANDARD_START_FEN ? { FEN: initialFen } : {}),
   };
 
@@ -295,6 +297,10 @@ export function buildParsedGameFromMoves(
   replay.setHeader('Date', headers.Date);
   replay.setHeader('White', headers.White);
   replay.setHeader('Black', headers.Black);
+  if (headers.WhiteElo && headers.WhiteElo !== '—') replay.setHeader('WhiteElo', headers.WhiteElo);
+  if (headers.BlackElo && headers.BlackElo !== '—') replay.setHeader('BlackElo', headers.BlackElo);
+  replay.setHeader('ECO', ecoCode);
+  replay.setHeader('Opening', openingName);
   replay.setHeader('Result', headers.Result);
 
   return {
@@ -304,8 +310,8 @@ export function buildParsedGameFromMoves(
     initialFen,
     moves,
     pgn: replay.pgn(),
-    openingName: detected.name,
-    eco: detected.eco,
+    openingName,
+    eco: ecoCode,
     totalPlies: moves.length,
     result,
   };

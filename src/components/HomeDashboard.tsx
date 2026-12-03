@@ -8,6 +8,7 @@ import {
   LayoutTemplate,
   Play,
   Settings,
+  Swords,
   Wrench,
 } from 'lucide-react';
 import { CURATED_GAMES } from '../data/masterGames';
@@ -55,6 +56,12 @@ export const HomeDashboard: React.FC<HomeDashboardProps> = ({
       label: t.nav.analyze,
       desc: lang === 'ar' ? 'محرك Stockfish 19 وكشف الأخطاء' : 'Stockfish 19 depth & blunder check',
       icon: <Cpu className="w-5 h-5" />,
+    },
+    {
+      id: 'bots',
+      label: t.nav.bots,
+      desc: lang === 'ar' ? '20 بوت (250-3100) + بوت ضد بوت' : '20 rated bots & custom openings',
+      icon: <Swords className="w-5 h-5" />,
     },
     {
       id: 'import',
@@ -135,6 +142,15 @@ export const HomeDashboard: React.FC<HomeDashboardProps> = ({
               >
                 <Cpu className="w-4 h-4 text-[#34D399]" />
                 <span>{t.actions.analyzeGame}</span>
+              </button>
+
+              <button
+                type="button"
+                onClick={() => onNavigate('bots')}
+                className="inline-flex items-center gap-2 px-4 py-3 rounded-lg bg-[#1A1F2B] hover:bg-[#232A3A] text-gray-100 border border-white/12 font-medium text-sm transition-colors whitespace-nowrap shrink-0 cursor-pointer"
+              >
+                <Swords className="w-4 h-4 text-[#D4A853]" />
+                <span>{t.nav.bots}</span>
               </button>
 
               <button

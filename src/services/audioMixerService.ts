@@ -118,6 +118,13 @@ export function playLiveMoveSound(move: Partial<GameMove>, volume = 0.7) {
   scheduleMoveSfx(ctx, ctx.destination, now, move, volume);
 }
 
+export function playLiveGhostPing(volume = 0.55) {
+  const ctx = getLiveAudioContext();
+  if (!ctx) return;
+  const now = ctx.currentTime + 0.01;
+  scheduleGhostPing(ctx, ctx.destination, now, volume);
+}
+
 export function playLiveAudioTest(
   track: MusicTrackId,
   musicVolume = 0.5,
@@ -789,10 +796,13 @@ export async function renderGameAudioBuffer(
   master.gain.value = 0.9;
   master.connect(offline.destination);
 
-  // Decode & schedule AI voiceover narration clips (full-game synchronized storyAnchors + fallback manual clips)
+  // Decode & schedule AI / Mic / Uploaded voiceover narration clips
+  const voiceGainLevel = Math.max(0.1, Math.min(2.0, settings.voiceoverVolume ?? 1.05));
   const duckWindows: Array<{ start: number; end: number }> = [];
   if (settings.voiceoverEnabled) {
     const coveredPlies = new Set<number>();
+    let hasIntroVoice = false;
+    let hasOutroVoice = false;
 
     for (const anchor of timeline.storyAnchors) {
       if (!anchor.audioBase64) continue;
@@ -809,17 +819,41 @@ export async function renderGameAudioBuffer(
         const src = offline.createBufferSource();
         src.buffer = decoded;
         const vGain = offline.createGain();
-        vGain.gain.value = 1.05;
+        vGain.gain.value = voiceGainLevel;
         src.connect(vGain);
         vGain.connect(master);
         src.start(startAt, 0, playDur);
 
         duckWindows.push({ start: startAt, end: startAt + playDur });
-        for (let p = anchor.startPly; p <= anchor.endPly; p++) {
-          coveredPlies.add(p);
+        if (anchor.phase === 'intro') hasIntroVoice = true;
+        else if (anchor.phase === 'outro') hasOutroVoice = true;
+        else {
+          for (let p = anchor.startPly; p <= anchor.endPly; p++) {
+            coveredPlies.add(p);
+          }
         }
       } catch {
         // skip corrupted/empty clip safely
+      }
+    }
+
+    if (!hasIntroVoice && settings.introAudioBase64) {
+      try {
+        const ab = decodeBase64AudioToArrayBuffer(settings.introAudioBase64);
+        const decoded = await offline.decodeAudioData(ab);
+        const startAt = Math.min(Math.max(0, timeline.totalDuration - 0.2), timeline.hookEnd + 0.05);
+        const maxPlayDur = Math.max(0.25, timeline.totalDuration - startAt - 0.03);
+        const playDur = Math.min(decoded.duration, maxPlayDur);
+        const src = offline.createBufferSource();
+        src.buffer = decoded;
+        const vGain = offline.createGain();
+        vGain.gain.value = voiceGainLevel;
+        src.connect(vGain);
+        vGain.connect(master);
+        src.start(startAt, 0, playDur);
+        duckWindows.push({ start: startAt, end: startAt + playDur });
+      } catch {
+        // ignore invalid intro audio
       }
     }
 
@@ -841,7 +875,7 @@ export async function renderGameAudioBuffer(
           const src = offline.createBufferSource();
           src.buffer = decoded;
           const vGain = offline.createGain();
-          vGain.gain.value = 1.05;
+          vGain.gain.value = voiceGainLevel;
           src.connect(vGain);
           vGain.connect(master);
           src.start(startAt, 0, playDur);
@@ -850,6 +884,26 @@ export async function renderGameAudioBuffer(
         } catch {
           // skip corrupted/empty clip safely
         }
+      }
+    }
+
+    if (!hasOutroVoice && settings.outroAudioBase64) {
+      try {
+        const ab = decodeBase64AudioToArrayBuffer(settings.outroAudioBase64);
+        const decoded = await offline.decodeAudioData(ab);
+        const startAt = Math.min(Math.max(0, timeline.totalDuration - 0.2), timeline.movesEnd + 0.05);
+        const maxPlayDur = Math.max(0.25, timeline.totalDuration - startAt - 0.03);
+        const playDur = Math.min(decoded.duration, maxPlayDur);
+        const src = offline.createBufferSource();
+        src.buffer = decoded;
+        const vGain = offline.createGain();
+        vGain.gain.value = voiceGainLevel;
+        src.connect(vGain);
+        vGain.connect(master);
+        src.start(startAt, 0, playDur);
+        duckWindows.push({ start: startAt, end: startAt + playDur });
+      } catch {
+        // ignore invalid outro audio
       }
     }
   }
@@ -899,7 +953,13 @@ export async function renderGameAudioBuffer(
       const landTime = Math.min(timeline.totalDuration - 0.08, slot.moveBeginSec + glideDuration * 0.92);
       scheduleMoveSfx(offline, master, landTime, move, settings.sfxVolume);
 
-      if (slot.ghostStartSec !== undefined && slot.ghostStartSec + 0.05 < timeline.totalDuration) {
+      if (slot.hypotheticalReplay?.steps && slot.hypotheticalReplay.steps.length > 0) {
+        for (const step of slot.hypotheticalReplay.steps) {
+          if (step.startSec + 0.05 < timeline.totalDuration) {
+            scheduleGhostPing(offline, master, step.startSec + 0.04, settings.sfxVolume * 0.75);
+          }
+        }
+      } else if (slot.ghostStartSec !== undefined && slot.ghostStartSec + 0.05 < timeline.totalDuration) {
         scheduleGhostPing(offline, master, slot.ghostStartSec, settings.sfxVolume);
       }
     }

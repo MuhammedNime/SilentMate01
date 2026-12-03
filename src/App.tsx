@@ -11,12 +11,14 @@ import {
   LayoutTemplate,
   Menu,
   Settings,
+  Swords,
   Wrench,
   X,
 } from 'lucide-react';
 import { HomeDashboard } from './components/HomeDashboard';
 import { VideoStudio } from './components/VideoStudio';
 import { GameAnalyzer } from './components/GameAnalyzer';
+import { PlayBotsArena } from './components/PlayBotsArena';
 import { ImportCenter } from './components/ImportCenter';
 import { TemplatesGallery } from './components/TemplatesGallery';
 import { VideoLibrary } from './components/VideoLibrary';
@@ -85,6 +87,7 @@ export default function App() {
   const [projects, setProjects] = useState<VideoProject[]>([]);
   const [savedGames, setSavedGames] = useState<SavedGame[]>([]);
   const [previewProject, setPreviewProject] = useState<VideoProject | null>(null);
+  const [botCustomStartFen, setBotCustomStartFen] = useState<string | null>(null);
   const [navHistory, setNavHistory] = useState<NavSection[]>([]);
   const [exitToast, setExitToast] = useState(false);
   const lastBackPressRef = useRef<number>(0);
@@ -262,6 +265,7 @@ export default function App() {
     { id: 'dashboard', label: t.nav.dashboard, icon: <Home className="w-4 h-4" /> },
     { id: 'studio', label: t.nav.studio, icon: <Clapperboard className="w-4 h-4" /> },
     { id: 'analyze', label: t.nav.analyze, icon: <Cpu className="w-4 h-4" /> },
+    { id: 'bots', label: t.nav.bots, icon: <Swords className="w-4 h-4" /> },
     { id: 'import', label: t.nav.import, icon: <FileUp className="w-4 h-4" /> },
     { id: 'templates', label: t.nav.templates, icon: <LayoutTemplate className="w-4 h-4" /> },
     { id: 'videos', label: t.nav.videos, icon: <Film className="w-4 h-4" /> },
@@ -322,10 +326,10 @@ export default function App() {
           {(
             [
               ['dashboard', t.nav.dashboard],
+              ['bots', t.nav.bots],
               ['templates', t.nav.templates],
               ['analyze', t.nav.analyze],
               ['videos', t.nav.videos],
-              ['settings', t.nav.settings],
             ] as Array<[NavSection, string]>
           ).map(([id, label]) => (
             <button
@@ -496,6 +500,23 @@ export default function App() {
             />
           )}
 
+          {nav === 'bots' && (
+            <PlayBotsArena
+              t={t}
+              lang={lang}
+              appSettings={appSettings}
+              activeGame={activeGame}
+              initialCustomFen={botCustomStartFen}
+              onClearInitialCustomFen={() => setBotCustomStartFen(null)}
+              onSendToStudio={(g) => applyGameToStudio(g)}
+              onSendToAnalyzer={(g) => {
+                setActiveGame(g);
+                navigateTo('analyze');
+              }}
+              onSaveGame={handleSaveGame}
+            />
+          )}
+
           {nav === 'import' && (
             <ImportCenter
               t={t}
@@ -571,6 +592,10 @@ export default function App() {
                 setActiveGame(g);
                 navigateTo('analyze');
               }}
+              onPlayFenAgainstBot={(fen) => {
+                setBotCustomStartFen(fen);
+                navigateTo('bots');
+              }}
             />
           )}
 
@@ -631,12 +656,12 @@ export default function App() {
               setMobileMenuOpen((v) => !v);
             }}
             className={`relative flex flex-col items-center justify-center gap-1 px-1 transition-colors cursor-pointer ${
-              mobileMenuOpen || ['import', 'templates', 'games', 'tools', 'settings'].includes(nav)
+              mobileMenuOpen || ['bots', 'import', 'templates', 'games', 'tools', 'settings'].includes(nav)
                 ? 'text-[#D4A853]'
                 : 'text-gray-400 hover:text-gray-200'
             }`}
           >
-            {(mobileMenuOpen || ['import', 'templates', 'games', 'tools', 'settings'].includes(nav)) && (
+            {(mobileMenuOpen || ['bots', 'import', 'templates', 'games', 'tools', 'settings'].includes(nav)) && (
               <span className="absolute top-0 w-8 h-0.5 rounded-full bg-[#D4A853]" />
             )}
             <LayoutGrid className="w-5 h-5" />

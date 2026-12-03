@@ -4,12 +4,63 @@ export type NavSection =
   | 'dashboard'
   | 'studio'
   | 'analyze'
+  | 'bots'
   | 'import'
   | 'templates'
   | 'videos'
   | 'games'
   | 'tools'
   | 'settings';
+
+export type BotPlayStyle =
+  | 'chaotic'
+  | 'aggressive'
+  | 'gambit'
+  | 'positional'
+  | 'tactical'
+  | 'balanced'
+  | 'grandmaster';
+
+export type BotTier = 'beginner' | 'casual' | 'club' | 'master' | 'grandmaster';
+
+export interface BotProfile {
+  id: string;
+  nameEn: string;
+  nameAr: string;
+  title: string;
+  elo: number;
+  tier: BotTier;
+  style: BotPlayStyle;
+  depth: number;
+  blunderChance: number;
+  inaccuracyChance: number;
+  styleBias: number;
+  accentColor: string;
+  monogram: string;
+  taglineEn: string;
+  taglineAr: string;
+  portraitLookup?: string;
+}
+
+export interface OpeningPreset {
+  id: string;
+  category: 'standard' | 'opening' | 'gambit' | 'endgame';
+  eco: string;
+  nameEn: string;
+  nameAr: string;
+  descEn: string;
+  descAr: string;
+  fen: string;
+  introMovesSan?: string[];
+}
+
+export interface TimeControlSpec {
+  id: string;
+  labelEn: string;
+  labelAr: string;
+  baseSec: number;
+  incrementSec: number;
+}
 
 export type MoveClassification =
   | 'brilliant'
@@ -312,6 +363,11 @@ export interface VideoMoveAnnotation {
   impactFx?: boolean;
   arrows?: BoardArrow[];
   highlights?: VideoSquareHighlight[];
+  hypotheticalMode?: 'auto' | 'off' | 'custom';
+  hypotheticalAnchor?: 'before' | 'after';
+  hypotheticalCount?: number;
+  hypotheticalMovesSan?: string[];
+  hypotheticalStepSec?: number;
 }
 
 export interface PlaylistGameItem {
@@ -380,7 +436,13 @@ export interface VideoSettings {
   puzzlePrompt?: string;
   voiceoverEnabled?: boolean;
   voiceoverVoice?: GeminiVoiceId;
+  voiceoverVolume?: number;
   voiceoverClips?: Record<number, string>;
+  voiceoverClipDurations?: Record<number, number>;
+  introAudioBase64?: string;
+  introAudioDurationSec?: number;
+  outroAudioBase64?: string;
+  outroAudioDurationSec?: number;
   commentaryStyleMode?: CommentaryStyleMode;
   storySegments?: StoryNarrationSegment[];
   exportQuality?: 'fast' | 'standard' | 'high';
@@ -396,8 +458,27 @@ export interface VideoSettings {
   guessTheEloMode?: boolean;
   guessTheEloChoices?: string;
   ghostReplayEnabled?: boolean;
+  ghostMaxMoves?: number;
+  ghostStepSec?: number;
+  ghostAnchorDefault?: 'before' | 'after';
   showHeartbeatMeter?: boolean;
   showAttackHeatmap?: boolean;
+  // Burn-in Kinetic Subtitles, Telemetry & Smart Tempo
+  burnInCaptionsEnabled?: boolean;
+  burnInCaptionStyle?: 'karaoke_gold' | 'pop_box' | 'minimal_sub';
+  burnInCaptionPosition?: 'bottom' | 'top' | 'middle';
+  burnInCaptionSize?: 'sm' | 'md' | 'lg';
+  burnInCaptionSource?: 'story_and_captions' | 'include_engine';
+  showLiveEvalGraph?: boolean;
+  showWinPercentMeter?: boolean;
+  dynamicTempoEnabled?: boolean;
+  tempoOpeningMult?: number;
+  tempoCriticalMult?: number;
+  // Custom YouTube End Screen
+  youtubeEndScreenEnabled?: boolean;
+  endScreenDurationSec?: number;
+  endScreenLeftLabel?: string;
+  endScreenRightLabel?: string;
   // YouTube Originality & Differentiation Pack
   boardFrameStyle?: BoardFrameStyle;
   squareTexture?: SquareTextureStyle;

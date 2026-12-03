@@ -14,6 +14,7 @@ import {
   Film,
   Flame,
   FlipVertical2,
+  Gauge,
   Image as ImageIcon,
   Layers,
   Link as LinkIcon,
@@ -62,6 +63,7 @@ import {
 } from '../services/aiStoryService';
 import {
   playLiveAudioTest,
+  playLiveGhostPing,
   playLiveMoveSound,
   playVoiceoverClipBase64,
   startLiveBackgroundMusic,
@@ -99,6 +101,7 @@ import {
   computeTimeline,
   preloadVideoAssets,
   renderVideoFrame,
+  validateHypotheticalMovesInput,
   type LoadedVideoAssets,
 } from '../services/videoFrameRenderer';
 import type {
@@ -203,9 +206,10 @@ export const VideoStudio: React.FC<VideoStudioProps> = ({
   const [voiceProgress, setVoiceProgress] = useState('');
   const [voiceError, setVoiceError] = useState<string | null>(null);
   const [voiceEngineUsed, setVoiceEngineUsed] = useState<'gemini-tts' | 'android-tts' | null>(null);
-  const [recordingPly, setRecordingPly] = useState<number | null>(null);
+  const [recordingTargetKey, setRecordingTargetKey] = useState<string | null>(null);
   const mediaRecorderRef = useRef<MediaRecorder | null>(null);
   const mediaStreamRef = useRef<MediaStream | null>(null);
+  const [hypotheticalDraftText, setHypotheticalDraftText] = useState('');
   const [brandPresets, setBrandPresets] = useState<BrandPreset[]>([]);
   const [presetNameInput, setPresetNameInput] = useState('');
   const [generatedThumbUrl, setGeneratedThumbUrl] = useState<string | null>(null);
@@ -243,6 +247,7 @@ export const VideoStudio: React.FC<VideoStudioProps> = ({
 
   const canvasRef = useRef<HTMLCanvasElement | null>(null);
   const lastSoundMoveIdxRef = useRef<string>('');
+  const lastGhostStepKeyRef = useRef<string>('');
   const lastVoiceMoveIdxRef = useRef<string>('');
 
   const timeline = useMemo(() => computeTimeline(game, settings), [game, settings]);
@@ -263,6 +268,11 @@ export const VideoStudio: React.FC<VideoStudioProps> = ({
       return prev >= 1 && prev <= game.moves.length ? prev : 1;
     });
   }, [game.id, game.pgn, game.moves.length]);
+
+  useEffect(() => {
+    const ann = selectedEditPly ? settings.moveAnnotations?.[selectedEditPly] : undefined;
+    setHypotheticalDraftText((ann?.hypotheticalMovesSan || []).join(' '));
+  }, [selectedEditPly, game.id]);
 
   useEffect(() => {
     let active = true;
@@ -370,7 +380,7 @@ export const VideoStudio: React.FC<VideoStudioProps> = ({
     updateLiveBackgroundMusicMix(settings.musicVolume, effectiveMusicOn, false);
   }, [isPlaying, settings.musicVolume, effectiveMusicOn]);
 
-  // Live playback animation loop synced with dynamic moveSlots & AI storyAnchors
+  // Live playback animation loop synced with dynamic moveSlots & AI storyAnchors + Mic audio + hypothetical SFX
   useEffect(() => {
     if (!isPlaying) {
       stopLiveVoiceover();
@@ -378,6 +388,7 @@ export const VideoStudio: React.FC<VideoStudioProps> = ({
     }
     let rafId = 0;
     let lastTs = performance.now();
+    const voiceVol = Math.max(0.1, Math.min(2.0, settings.voiceoverVolume ?? 1.05));
 
     const tick = (now: number) => {
       const dt = (now - lastTs) / 1000;
@@ -399,11 +410,41 @@ export const VideoStudio: React.FC<VideoStudioProps> = ({
                 const anchorKey = `story_${anchor.segmentId}`;
                 if (lastVoiceMoveIdxRef.current !== anchorKey) {
                   lastVoiceMoveIdxRef.current = anchorKey;
-                  playVoiceoverClipBase64(anchor.audioBase64);
+                  playVoiceoverClipBase64(anchor.audioBase64, voiceVol);
                 }
               }
               break;
             }
+          }
+        }
+
+        // Direct Mic / Uploaded Intro audio
+        if (
+          !triggeredAnchorAudio &&
+          settings.voiceoverEnabled &&
+          settings.introAudioBase64 &&
+          next >= timeline.hookEnd &&
+          next < timeline.introEnd
+        ) {
+          isVoiceSpeakingNow = true;
+          if (lastVoiceMoveIdxRef.current !== 'intro_direct') {
+            lastVoiceMoveIdxRef.current = 'intro_direct';
+            playVoiceoverClipBase64(settings.introAudioBase64, voiceVol);
+          }
+        }
+
+        // Direct Mic / Uploaded Outro audio
+        if (
+          !triggeredAnchorAudio &&
+          settings.voiceoverEnabled &&
+          settings.outroAudioBase64 &&
+          next >= timeline.movesEnd &&
+          next < timeline.outroCardEnd
+        ) {
+          isVoiceSpeakingNow = true;
+          if (lastVoiceMoveIdxRef.current !== 'outro_direct') {
+            lastVoiceMoveIdxRef.current = 'outro_direct';
+            playVoiceoverClipBase64(settings.outroAudioBase64, voiceVol);
           }
         }
 
@@ -421,6 +462,19 @@ export const VideoStudio: React.FC<VideoStudioProps> = ({
                   const mv = slotGame.moves[slot.plyIndex];
                   if (mv) playLiveMoveSound(mv, settings.sfxVolume);
                 }
+                if (slot.hypotheticalReplay?.steps && slot.hypotheticalReplay.steps.length > 0) {
+                  for (let sIdx = 0; sIdx < slot.hypotheticalReplay.steps.length; sIdx++) {
+                    const step = slot.hypotheticalReplay.steps[sIdx];
+                    if (next >= step.startSec + 0.04 && next < step.endSec) {
+                      const stepKey = `${slotKey}_gh_${sIdx}`;
+                      if (lastGhostStepKeyRef.current !== stepKey) {
+                        lastGhostStepKeyRef.current = stepKey;
+                        playLiveGhostPing(settings.sfxVolume * 0.72);
+                      }
+                      break;
+                    }
+                  }
+                }
               }
               if (
                 !triggeredAnchorAudio &&
@@ -432,7 +486,7 @@ export const VideoStudio: React.FC<VideoStudioProps> = ({
                 isVoiceSpeakingNow = true;
                 if (lastVoiceMoveIdxRef.current !== slotKey) {
                   lastVoiceMoveIdxRef.current = slotKey;
-                  playVoiceoverClipBase64(settings.voiceoverClips[slot.ply]);
+                  playVoiceoverClipBase64(settings.voiceoverClips[slot.ply], voiceVol);
                 }
               }
               break;
@@ -449,6 +503,7 @@ export const VideoStudio: React.FC<VideoStudioProps> = ({
           stopLiveVoiceover();
           stopLiveBackgroundMusic();
           lastSoundMoveIdxRef.current = '';
+          lastGhostStepKeyRef.current = '';
           lastVoiceMoveIdxRef.current = '';
           return timeline.totalDuration;
         }
@@ -469,7 +524,10 @@ export const VideoStudio: React.FC<VideoStudioProps> = ({
     settings.soundEffects,
     settings.sfxVolume,
     settings.voiceoverEnabled,
+    settings.voiceoverVolume,
     settings.voiceoverClips,
+    settings.introAudioBase64,
+    settings.outroAudioBase64,
     settings.storySegments,
     settings.musicVolume,
     effectiveMusicOn,
@@ -518,7 +576,13 @@ export const VideoStudio: React.FC<VideoStudioProps> = ({
       puzzlePrompt: settings.puzzlePrompt,
       voiceoverEnabled: settings.voiceoverEnabled,
       voiceoverVoice: settings.voiceoverVoice,
+      voiceoverVolume: settings.voiceoverVolume,
       voiceoverClips: settings.voiceoverClips,
+      voiceoverClipDurations: settings.voiceoverClipDurations,
+      introAudioBase64: settings.introAudioBase64,
+      introAudioDurationSec: settings.introAudioDurationSec,
+      outroAudioBase64: settings.outroAudioBase64,
+      outroAudioDurationSec: settings.outroAudioDurationSec,
       commentaryStyleMode: settings.commentaryStyleMode,
       storySegments: settings.storySegments,
       exportQuality: settings.exportQuality,
@@ -531,8 +595,25 @@ export const VideoStudio: React.FC<VideoStudioProps> = ({
       guessTheEloMode: settings.guessTheEloMode,
       guessTheEloChoices: settings.guessTheEloChoices,
       ghostReplayEnabled: settings.ghostReplayEnabled,
+      ghostMaxMoves: settings.ghostMaxMoves,
+      ghostStepSec: settings.ghostStepSec,
+      ghostAnchorDefault: settings.ghostAnchorDefault,
       showHeartbeatMeter: settings.showHeartbeatMeter,
       showAttackHeatmap: settings.showAttackHeatmap,
+      burnInCaptionsEnabled: settings.burnInCaptionsEnabled,
+      burnInCaptionStyle: settings.burnInCaptionStyle,
+      burnInCaptionPosition: settings.burnInCaptionPosition,
+      burnInCaptionSize: settings.burnInCaptionSize,
+      burnInCaptionSource: settings.burnInCaptionSource,
+      showLiveEvalGraph: settings.showLiveEvalGraph,
+      showWinPercentMeter: settings.showWinPercentMeter,
+      dynamicTempoEnabled: settings.dynamicTempoEnabled,
+      tempoOpeningMult: settings.tempoOpeningMult,
+      tempoCriticalMult: settings.tempoCriticalMult,
+      youtubeEndScreenEnabled: settings.youtubeEndScreenEnabled,
+      endScreenDurationSec: settings.endScreenDurationSec,
+      endScreenLeftLabel: settings.endScreenLeftLabel,
+      endScreenRightLabel: settings.endScreenRightLabel,
       youtubeSubscribePrompt: settings.youtubeSubscribePrompt,
       youtubeSubscribeText: settings.youtubeSubscribeText,
     });
@@ -938,9 +1019,53 @@ export const VideoStudio: React.FC<VideoStudioProps> = ({
     }
   };
 
-  const toggleRecordVoiceForPly = async (ply: number) => {
+  const applyAudioClipToTarget = async (targetKey: string, b64: string) => {
+    const durSec = Number((await measureAudioDurationSec(b64)).toFixed(2));
+    const cur = latestSettingsRef.current;
+
+    if (targetKey === 'intro') {
+      onSettingsChange({
+        ...cur,
+        voiceoverEnabled: true,
+        introAudioBase64: b64,
+        introAudioDurationSec: durSec,
+      });
+    } else if (targetKey === 'outro') {
+      onSettingsChange({
+        ...cur,
+        voiceoverEnabled: true,
+        outroAudioBase64: b64,
+        outroAudioDurationSec: durSec,
+      });
+    } else if (targetKey.startsWith('seg:')) {
+      const segId = targetKey.slice(4);
+      const nextSegs = (cur.storySegments || []).map((s) =>
+        s.id === segId ? { ...s, audioBase64: b64, audioDurationSec: durSec } : s
+      );
+      onSettingsChange({
+        ...cur,
+        voiceoverEnabled: true,
+        storySegments: nextSegs,
+      });
+    } else if (targetKey.startsWith('move:')) {
+      const ply = Number(targetKey.slice(5));
+      if (!Number.isNaN(ply) && ply > 0) {
+        onSettingsChange({
+          ...cur,
+          voiceoverEnabled: true,
+          voiceoverClips: { ...(cur.voiceoverClips || {}), [ply]: b64 },
+          voiceoverClipDurations: { ...(cur.voiceoverClipDurations || {}), [ply]: durSec },
+        });
+      }
+    }
+
+    triggerHaptic('success').catch(() => {});
+    playVoiceoverClipBase64(b64, Math.max(0.1, Math.min(2.0, cur.voiceoverVolume ?? 1.05)));
+  };
+
+  const toggleRecordVoiceTarget = async (targetKey: string) => {
     setVoiceError(null);
-    if (recordingPly === ply && mediaRecorderRef.current) {
+    if (recordingTargetKey === targetKey && mediaRecorderRef.current) {
       mediaRecorderRef.current.stop();
       return;
     }
@@ -968,7 +1093,7 @@ export const VideoStudio: React.FC<VideoStudioProps> = ({
         stream.getTracks().forEach((track) => track.stop());
         mediaStreamRef.current = null;
         mediaRecorderRef.current = null;
-        setRecordingPly(null);
+        setRecordingTargetKey(null);
 
         if (chunks.length === 0) return;
         const blob = new Blob(chunks, { type: recorder.mimeType || 'audio/webm' });
@@ -979,21 +1104,38 @@ export const VideoStudio: React.FC<VideoStudioProps> = ({
           binary += String.fromCharCode(...bytes.subarray(i, Math.min(i + 0x8000, bytes.length)));
         }
         const b64 = btoa(binary);
-        const nextClips = { ...(settings.voiceoverClips || {}), [ply]: b64 };
-        onSettingsChange({
-          ...settings,
-          voiceoverEnabled: true,
-          voiceoverClips: nextClips,
-        });
-        triggerHaptic('success').catch(() => {});
-        playVoiceoverClipBase64(b64);
+        await applyAudioClipToTarget(targetKey, b64);
       };
 
-      setRecordingPly(ply);
+      setRecordingTargetKey(targetKey);
       recorder.start();
     } catch (err) {
-      setRecordingPly(null);
+      setRecordingTargetKey(null);
       setVoiceError(err instanceof Error ? err.message : 'Microphone permission denied');
+    }
+  };
+
+  const handleUploadAudioTarget = async (targetKey: string, file: File) => {
+    setVoiceError(null);
+    if (file.size > 15 * 1024 * 1024) {
+      setVoiceError(
+        lang === 'ar'
+          ? 'حجم المقطع الصوتي كبير جداً (الحد الأقصى 15 ميجابايت).'
+          : 'Voice audio clip is too large (max 15 MB).'
+      );
+      return;
+    }
+    try {
+      const buf = await file.arrayBuffer();
+      const bytes = new Uint8Array(buf);
+      let binary = '';
+      for (let i = 0; i < bytes.length; i += 0x8000) {
+        binary += String.fromCharCode(...bytes.subarray(i, Math.min(i + 0x8000, bytes.length)));
+      }
+      const b64 = btoa(binary);
+      await applyAudioClipToTarget(targetKey, b64);
+    } catch {
+      setVoiceError(lang === 'ar' ? 'تعذر قراءة الملف الصوتي.' : 'Could not read audio file.');
     }
   };
 
@@ -1031,9 +1173,28 @@ export const VideoStudio: React.FC<VideoStudioProps> = ({
         showMoveHistoryRibbon: settings.showMoveHistoryRibbon,
         youtubeSubscribePrompt: settings.youtubeSubscribePrompt,
         youtubeSubscribeText: settings.youtubeSubscribeText,
+        burnInCaptionsEnabled: settings.burnInCaptionsEnabled,
+        burnInCaptionStyle: settings.burnInCaptionStyle,
+        burnInCaptionPosition: settings.burnInCaptionPosition,
+        burnInCaptionSize: settings.burnInCaptionSize,
+        burnInCaptionSource: settings.burnInCaptionSource,
+        showLiveEvalGraph: settings.showLiveEvalGraph,
+        showWinPercentMeter: settings.showWinPercentMeter,
+        dynamicTempoEnabled: settings.dynamicTempoEnabled,
+        tempoOpeningMult: settings.tempoOpeningMult,
+        tempoCriticalMult: settings.tempoCriticalMult,
+        youtubeEndScreenEnabled: settings.youtubeEndScreenEnabled,
+        endScreenDurationSec: settings.endScreenDurationSec,
+        endScreenLeftLabel: settings.endScreenLeftLabel,
+        endScreenRightLabel: settings.endScreenRightLabel,
+        ghostReplayEnabled: settings.ghostReplayEnabled,
+        ghostMaxMoves: settings.ghostMaxMoves,
+        ghostStepSec: settings.ghostStepSec,
+        ghostAnchorDefault: settings.ghostAnchorDefault,
         exportQuality: settings.exportQuality,
         cleanFocusMode: settings.cleanFocusMode,
         voiceoverVoice: settings.voiceoverVoice,
+        voiceoverVolume: settings.voiceoverVolume,
         commentaryStyleMode: settings.commentaryStyleMode,
       },
     };
@@ -1637,6 +1798,74 @@ export const VideoStudio: React.FC<VideoStudioProps> = ({
                   <span>{t.actions.cancelRender}</span>
                 </button>
               )}
+            </div>
+
+            {/* Quick Move Speed & Pacing Control right below preview */}
+            <div className="rounded-xl bg-[#0B0D11] border border-white/8 px-3.5 py-2.5 space-y-2">
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <div className="flex items-center gap-1.5 text-xs font-semibold text-gray-200">
+                  <Gauge className="w-3.5 h-3.5 text-[#D4A853]" />
+                  <span>{lang === 'ar' ? 'سرعة النقلات في الفيديو' : 'Video Move Speed'}</span>
+                  <span className="font-mono tabular-nums text-[#D4A853]">
+                    ({(settings.moveDurationSec / Math.max(0.25, settings.animationSpeed)).toFixed(2)}s / {lang === 'ar' ? 'نقلة' : 'move'})
+                  </span>
+                </div>
+                <div className="flex flex-wrap items-center gap-1">
+                  {(
+                    [
+                      { labelAr: 'بطيء جداً', labelEn: 'Very Slow', sec: 2.5, spd: 1.0 },
+                      { labelAr: 'هادئ', labelEn: 'Calm', sec: 1.65, spd: 1.0 },
+                      { labelAr: 'متوازن', labelEn: 'Normal', sec: 1.15, spd: 1.0 },
+                      { labelAr: 'سريع', labelEn: 'Fast', sec: 0.72, spd: 1.15 },
+                    ] as const
+                  ).map((preset) => {
+                    const effective = settings.moveDurationSec / Math.max(0.25, settings.animationSpeed);
+                    const target = preset.sec / preset.spd;
+                    const active = Math.abs(effective - target) < 0.08;
+                    return (
+                      <button
+                        key={preset.labelEn}
+                        type="button"
+                        onClick={() =>
+                          onSettingsChange({
+                            ...settings,
+                            moveDurationSec: preset.sec,
+                            animationSpeed: preset.spd,
+                          })
+                        }
+                        className={`px-2.5 py-1 rounded-md text-[11px] font-medium transition-colors cursor-pointer ${
+                          active
+                            ? 'bg-[#D4A853] text-[#0B0D11] font-bold'
+                            : 'bg-white/6 hover:bg-white/12 text-gray-300'
+                        }`}
+                      >
+                        {lang === 'ar' ? preset.labelAr : preset.labelEn}
+                      </button>
+                    );
+                  })}
+                </div>
+              </div>
+
+              <div className="flex items-center gap-3">
+                <span className="text-[11px] text-gray-400 whitespace-nowrap shrink-0">
+                  {lang === 'ar' ? 'أسرع' : 'Faster'}
+                </span>
+                <input
+                  type="range"
+                  min={0.4}
+                  max={5.0}
+                  step={0.05}
+                  value={settings.moveDurationSec}
+                  onChange={(e) =>
+                    onSettingsChange({ ...settings, moveDurationSec: Number(e.target.value) })
+                  }
+                  aria-label={t.studio.moveDuration}
+                  className="flex-1 accent-[#D4A853] cursor-pointer"
+                />
+                <span className="text-[11px] text-gray-400 whitespace-nowrap shrink-0">
+                  {lang === 'ar' ? 'أبطأ' : 'Slower'}
+                </span>
+              </div>
             </div>
           </div>
 
@@ -2284,6 +2513,8 @@ export const VideoStudio: React.FC<VideoStudioProps> = ({
                       ['showCapturedMaterial', t.studio.showCapturedMaterial, settings.showCapturedMaterial !== false],
                       ['showClocks', t.studio.showClocks, settings.showClocks !== false],
                       ['showOpeningToast', t.studio.showOpeningToast, settings.showOpeningToast !== false],
+                      ['showWinPercentMeter', t.studio.showWinPercentMeter, Boolean(settings.showWinPercentMeter)],
+                      ['showLiveEvalGraph', t.studio.showLiveEvalGraph, Boolean(settings.showLiveEvalGraph)],
                     ] as const
                   ).map(([key, label, checked]) => (
                     <label
@@ -2490,6 +2721,69 @@ export const VideoStudio: React.FC<VideoStudioProps> = ({
                       />
                     </div>
                   )}
+
+                  {/* Custom YouTube End Screen Slate (2 Video Slots + Subscribe Ring) */}
+                  <div className="pt-2 border-t border-white/8 space-y-2">
+                    <label className="flex items-center justify-between gap-2 p-2 rounded-lg bg-[#12151C] border border-white/10 text-[11px] font-semibold text-white cursor-pointer">
+                      <span>{t.studio.endScreenToggle}</span>
+                      <input
+                        type="checkbox"
+                        checked={Boolean(settings.youtubeEndScreenEnabled)}
+                        onChange={(e) =>
+                          onSettingsChange({
+                            ...settings,
+                            youtubeEndScreenEnabled: e.target.checked,
+                            endScreenDurationSec: settings.endScreenDurationSec ?? 6,
+                          })
+                        }
+                        className="accent-red-500"
+                      />
+                    </label>
+
+                    {settings.youtubeEndScreenEnabled && (
+                      <div className="space-y-2 pl-1">
+                        <div>
+                          <div className="flex justify-between text-[10px] text-gray-400 mb-1">
+                            <span>{t.studio.endScreenDurationLabel}</span>
+                            <span className="font-mono text-[#D4A853]">
+                              {(settings.endScreenDurationSec ?? 6).toFixed(1)}s
+                            </span>
+                          </div>
+                          <input
+                            type="range"
+                            min={3.5}
+                            max={14}
+                            step={0.5}
+                            value={settings.endScreenDurationSec ?? 6}
+                            onChange={(e) =>
+                              onSettingsChange({ ...settings, endScreenDurationSec: Number(e.target.value) })
+                            }
+                            className="w-full accent-[#D4A853]"
+                          />
+                        </div>
+                        <div className="grid grid-cols-2 gap-2">
+                          <input
+                            type="text"
+                            value={settings.endScreenLeftLabel || ''}
+                            onChange={(e) =>
+                              onSettingsChange({ ...settings, endScreenLeftLabel: e.target.value })
+                            }
+                            placeholder={t.studio.endScreenLeftPlaceholder}
+                            className="rounded-lg bg-[#12151C] border border-white/12 px-2 py-1.5 text-[11px] text-white focus:border-[#D4A853] focus:outline-none"
+                          />
+                          <input
+                            type="text"
+                            value={settings.endScreenRightLabel || ''}
+                            onChange={(e) =>
+                              onSettingsChange({ ...settings, endScreenRightLabel: e.target.value })
+                            }
+                            placeholder={t.studio.endScreenRightPlaceholder}
+                            className="rounded-lg bg-[#12151C] border border-white/12 px-2 py-1.5 text-[11px] text-white focus:border-[#D4A853] focus:outline-none"
+                          />
+                        </div>
+                      </div>
+                    )}
+                  </div>
                 </div>
 
                 {/* Player Portrait Photos */}
@@ -2743,6 +3037,8 @@ export const VideoStudio: React.FC<VideoStudioProps> = ({
                           ['ghostReplayEnabled', settings.ghostReplayEnabled !== false, t.studio.ghostReplayToggle],
                           ['showHeartbeatMeter', settings.showHeartbeatMeter !== false, t.studio.heartbeatMeterToggle],
                           ['showAttackHeatmap', Boolean(settings.showAttackHeatmap), t.studio.attackHeatmapToggle],
+                          ['showLiveEvalGraph', Boolean(settings.showLiveEvalGraph), t.studio.showLiveEvalGraph],
+                          ['showWinPercentMeter', Boolean(settings.showWinPercentMeter), t.studio.showWinPercentMeter],
                         ] as const
                       ).map(([field, checked, label]) => (
                         <label
@@ -2760,6 +3056,261 @@ export const VideoStudio: React.FC<VideoStudioProps> = ({
                           />
                         </label>
                       ))}
+                    </div>
+
+                    {/* Global Hypothetical What-If Defaults (1..6 moves, speed, branch origin) */}
+                    {settings.ghostReplayEnabled !== false && (
+                      <div className="rounded-lg bg-[#12151C] border border-emerald-500/25 p-2.5 space-y-2">
+                        <div className="grid grid-cols-2 gap-2">
+                          <div>
+                            <div className="flex justify-between text-[10px] text-gray-300 mb-1">
+                              <span>{t.studio.ghostMaxMovesLabel}</span>
+                              <span className="font-mono text-emerald-300">{settings.ghostMaxMoves ?? 2}</span>
+                            </div>
+                            <div className="grid grid-cols-6 gap-1">
+                              {[1, 2, 3, 4, 5, 6].map((cnt) => (
+                                <button
+                                  key={cnt}
+                                  type="button"
+                                  onClick={() => onSettingsChange({ ...settings, ghostMaxMoves: cnt })}
+                                  className={`py-1 rounded text-[10px] font-mono font-bold cursor-pointer ${
+                                    (settings.ghostMaxMoves ?? 2) === cnt
+                                      ? 'bg-emerald-500 text-[#0B0D11]'
+                                      : 'bg-[#0B0D11] text-gray-300 border border-white/10'
+                                  }`}
+                                >
+                                  {cnt}
+                                </button>
+                              ))}
+                            </div>
+                          </div>
+                          <div>
+                            <div className="flex justify-between text-[10px] text-gray-300 mb-1">
+                              <span>{t.studio.ghostStepSecLabel}</span>
+                              <span className="font-mono text-emerald-300">
+                                {(settings.ghostStepSec ?? 1.15).toFixed(2)}s
+                              </span>
+                            </div>
+                            <input
+                              type="range"
+                              min={0.55}
+                              max={3.5}
+                              step={0.05}
+                              value={settings.ghostStepSec ?? 1.15}
+                              onChange={(e) =>
+                                onSettingsChange({ ...settings, ghostStepSec: Number(e.target.value) })
+                              }
+                              className="w-full accent-emerald-400"
+                            />
+                          </div>
+                        </div>
+                        <div>
+                          <label className="block text-[10px] text-gray-400 mb-1">
+                            {t.studio.ghostAnchorLabel}
+                          </label>
+                          <div className="grid grid-cols-2 gap-1.5">
+                            {(
+                              [
+                                ['before', t.studio.anchorBefore],
+                                ['after', t.studio.anchorAfter],
+                              ] as const
+                            ).map(([anc, lbl]) => (
+                              <button
+                                key={anc}
+                                type="button"
+                                onClick={() => onSettingsChange({ ...settings, ghostAnchorDefault: anc })}
+                                className={`py-1 px-2 rounded text-[10px] font-semibold cursor-pointer ${
+                                  (settings.ghostAnchorDefault || 'before') === anc
+                                    ? 'bg-emerald-500/20 border border-emerald-400 text-emerald-200'
+                                    : 'bg-[#0B0D11] border border-white/10 text-gray-400'
+                                }`}
+                              >
+                                {lbl}
+                              </button>
+                            ))}
+                          </div>
+                        </div>
+                      </div>
+                    )}
+
+                    {/* Burn-In Kinetic Subtitles */}
+                    <div className="rounded-lg bg-[#12151C] border border-[#D4A853]/25 p-2.5 space-y-2">
+                      <label className="flex items-center justify-between gap-2 text-xs font-semibold text-white cursor-pointer">
+                        <span>{t.studio.burnInCaptionsToggle}</span>
+                        <input
+                          type="checkbox"
+                          checked={Boolean(settings.burnInCaptionsEnabled)}
+                          onChange={(e) =>
+                            onSettingsChange({
+                              ...settings,
+                              burnInCaptionsEnabled: e.target.checked,
+                              burnInCaptionStyle: settings.burnInCaptionStyle || 'karaoke_gold',
+                              burnInCaptionPosition: settings.burnInCaptionPosition || 'bottom',
+                              burnInCaptionSize: settings.burnInCaptionSize || 'md',
+                            })
+                          }
+                          className="accent-[#D4A853]"
+                        />
+                      </label>
+                      {settings.burnInCaptionsEnabled && (
+                        <div className="grid grid-cols-2 gap-2 pt-1">
+                          <div>
+                            <label className="block text-[10px] text-gray-400 mb-1">
+                              {t.studio.burnInStyleLabel}
+                            </label>
+                            <select
+                              value={settings.burnInCaptionStyle || 'karaoke_gold'}
+                              onChange={(e) =>
+                                onSettingsChange({
+                                  ...settings,
+                                  burnInCaptionStyle: e.target.value as VideoSettings['burnInCaptionStyle'],
+                                })
+                              }
+                              className="w-full rounded bg-[#0B0D11] border border-white/12 px-2 py-1 text-[11px] text-white"
+                            >
+                              <option value="karaoke_gold">{lang === 'ar' ? 'كاريوكي ذهبي' : 'Karaoke Gold'}</option>
+                              <option value="pop_box">{lang === 'ar' ? 'صندوق تفاعلي بارز' : 'Pop Box Highlight'}</option>
+                              <option value="minimal_sub">{lang === 'ar' ? 'ترجمة سينمائية بسيطة' : 'Clean Cinema Sub'}</option>
+                            </select>
+                          </div>
+                          <div>
+                            <label className="block text-[10px] text-gray-400 mb-1">
+                              {t.studio.burnInPositionLabel}
+                            </label>
+                            <div className="grid grid-cols-3 gap-1">
+                              {(
+                                [
+                                  ['bottom', lang === 'ar' ? 'أسفل' : 'Bot'],
+                                  ['middle', lang === 'ar' ? 'وسط' : 'Mid'],
+                                  ['top', lang === 'ar' ? 'أعلى' : 'Top'],
+                                ] as const
+                              ).map(([pos, lbl]) => (
+                                <button
+                                  key={pos}
+                                  type="button"
+                                  onClick={() =>
+                                    onSettingsChange({ ...settings, burnInCaptionPosition: pos })
+                                  }
+                                  className={`py-1 rounded text-[10px] font-semibold cursor-pointer ${
+                                    (settings.burnInCaptionPosition || 'bottom') === pos
+                                      ? 'bg-[#D4A853] text-[#0B0D11]'
+                                      : 'bg-[#0B0D11] border border-white/10 text-gray-300'
+                                  }`}
+                                >
+                                  {lbl}
+                                </button>
+                              ))}
+                            </div>
+                          </div>
+                          <div>
+                            <label className="block text-[10px] text-gray-400 mb-1">
+                              {t.studio.burnInSizeLabel}
+                            </label>
+                            <div className="grid grid-cols-3 gap-1">
+                              {(['sm', 'md', 'lg'] as const).map((sz) => (
+                                <button
+                                  key={sz}
+                                  type="button"
+                                  onClick={() =>
+                                    onSettingsChange({ ...settings, burnInCaptionSize: sz })
+                                  }
+                                  className={`py-1 rounded text-[10px] font-mono font-bold uppercase cursor-pointer ${
+                                    (settings.burnInCaptionSize || 'md') === sz
+                                      ? 'bg-[#D4A853] text-[#0B0D11]'
+                                      : 'bg-[#0B0D11] border border-white/10 text-gray-300'
+                                  }`}
+                                >
+                                  {sz}
+                                </button>
+                              ))}
+                            </div>
+                          </div>
+                          <div>
+                            <label className="block text-[10px] text-gray-400 mb-1">
+                              {t.studio.burnInSourceLabel}
+                            </label>
+                            <select
+                              value={settings.burnInCaptionSource || 'story_and_captions'}
+                              onChange={(e) =>
+                                onSettingsChange({
+                                  ...settings,
+                                  burnInCaptionSource: e.target.value as VideoSettings['burnInCaptionSource'],
+                                })
+                              }
+                              className="w-full rounded bg-[#0B0D11] border border-white/12 px-2 py-1 text-[11px] text-white"
+                            >
+                              <option value="story_and_captions">
+                                {lang === 'ar' ? 'القصة والتعليقات اليدوية' : 'Story + Captions'}
+                              </option>
+                              <option value="include_engine">
+                                {lang === 'ar' ? '+ أفكار ستوكفيش التلقائية' : '+ Auto Engine Ideas'}
+                              </option>
+                            </select>
+                          </div>
+                        </div>
+                      )}
+                    </div>
+
+                    {/* Smart Dynamic Tempo */}
+                    <div className="rounded-lg bg-[#12151C] border border-sky-500/25 p-2.5 space-y-2">
+                      <label className="flex items-center justify-between gap-2 text-xs font-semibold text-white cursor-pointer">
+                        <span>{t.studio.dynamicTempoToggle}</span>
+                        <input
+                          type="checkbox"
+                          checked={Boolean(settings.dynamicTempoEnabled)}
+                          onChange={(e) =>
+                            onSettingsChange({
+                              ...settings,
+                              dynamicTempoEnabled: e.target.checked,
+                              tempoOpeningMult: settings.tempoOpeningMult ?? 0.75,
+                              tempoCriticalMult: settings.tempoCriticalMult ?? 1.55,
+                            })
+                          }
+                          className="accent-sky-400"
+                        />
+                      </label>
+                      {settings.dynamicTempoEnabled && (
+                        <div className="grid grid-cols-2 gap-2 pt-1">
+                          <div>
+                            <div className="flex justify-between text-[10px] text-gray-300 mb-1">
+                              <span>{t.studio.tempoOpeningMultLabel}</span>
+                              <span className="font-mono text-sky-300">
+                                {(settings.tempoOpeningMult ?? 0.75).toFixed(2)}x
+                              </span>
+                            </div>
+                            <input
+                              type="range"
+                              min={0.45}
+                              max={1.2}
+                              step={0.05}
+                              value={settings.tempoOpeningMult ?? 0.75}
+                              onChange={(e) =>
+                                onSettingsChange({ ...settings, tempoOpeningMult: Number(e.target.value) })
+                              }
+                              className="w-full accent-sky-400"
+                            />
+                          </div>
+                          <div>
+                            <div className="flex justify-between text-[10px] text-gray-300 mb-1">
+                              <span>{t.studio.tempoCriticalMultLabel}</span>
+                              <span className="font-mono text-amber-300">
+                                {(settings.tempoCriticalMult ?? 1.55).toFixed(2)}x
+                              </span>
+                            </div>
+                            <input
+                              type="range"
+                              min={1.0}
+                              max={2.8}
+                              step={0.05}
+                              value={settings.tempoCriticalMult ?? 1.55}
+                              onChange={(e) =>
+                                onSettingsChange({ ...settings, tempoCriticalMult: Number(e.target.value) })
+                              }
+                              className="w-full accent-amber-400"
+                            />
+                          </div>
+                        </div>
+                      )}
                     </div>
                   </div>
 
@@ -3233,42 +3784,77 @@ export const VideoStudio: React.FC<VideoStudioProps> = ({
                         </div>
                       </div>
 
-                      {/* Custom Caption & Voice Clip */}
+                      {/* Custom Caption & Voice Clip (Mic / Upload) */}
                       <div className="space-y-2 pt-1 border-t border-white/8">
                         <div className="flex flex-wrap items-center justify-between gap-2">
                           <label className="block text-[11px] font-semibold text-gray-400">
                             {t.studio.customCaption}
                           </label>
-                          <div className="flex items-center gap-2">
+                          <div className="flex flex-wrap items-center gap-1.5">
                             <button
                               type="button"
-                              onClick={() => toggleRecordVoiceForPly(selectedMove.ply)}
+                              onClick={() => toggleRecordVoiceTarget(`move:${selectedMove.ply}`)}
                               className={`inline-flex items-center gap-1 px-2 py-0.5 rounded text-[10px] font-semibold cursor-pointer ${
-                                recordingPly === selectedMove.ply
+                                recordingTargetKey === `move:${selectedMove.ply}`
                                   ? 'bg-red-500/25 text-red-300 border border-red-400/40 animate-pulse'
                                   : 'bg-white/8 hover:bg-white/15 text-gray-200'
                               }`}
                             >
                               <Mic className="w-3 h-3" />
                               <span>
-                                {recordingPly === selectedMove.ply
-                                  ? lang === 'ar'
-                                    ? 'إيقاف التسجيل'
-                                    : 'Stop Rec'
-                                  : lang === 'ar'
-                                  ? 'سجل صوتك'
-                                  : 'Record Voice'}
+                                {recordingTargetKey === `move:${selectedMove.ply}`
+                                  ? t.studio.stopRecBtn
+                                  : t.studio.recordMicBtn}
                               </span>
                             </button>
+                            <label className="inline-flex items-center gap-1 px-2 py-0.5 rounded bg-white/8 hover:bg-white/15 text-[10px] font-semibold text-gray-200 cursor-pointer">
+                              <Upload className="w-3 h-3 text-[#D4A853]" />
+                              <span>{t.studio.uploadAudioBtn}</span>
+                              <input
+                                type="file"
+                                accept="audio/*"
+                                className="hidden"
+                                onChange={(e) => {
+                                  const f = e.target.files?.[0];
+                                  if (f) handleUploadAudioTarget(`move:${selectedMove.ply}`, f);
+                                  e.target.value = '';
+                                }}
+                              />
+                            </label>
                             {settings.voiceoverClips?.[selectedMove.ply] && (
-                              <button
-                                type="button"
-                                onClick={() => playVoiceoverClipBase64(settings.voiceoverClips![selectedMove.ply])}
-                                className="inline-flex items-center gap-1 text-[10px] text-indigo-300 hover:underline cursor-pointer"
-                              >
-                                <Volume2 className="w-3 h-3" />
-                                <span>{lang === 'ar' ? 'سماع التعليق' : 'Hear Clip'}</span>
-                              </button>
+                              <>
+                                <button
+                                  type="button"
+                                  onClick={() =>
+                                    playVoiceoverClipBase64(
+                                      settings.voiceoverClips![selectedMove.ply],
+                                      settings.voiceoverVolume ?? 1.05
+                                    )
+                                  }
+                                  className="inline-flex items-center gap-1 text-[10px] text-indigo-300 hover:underline cursor-pointer"
+                                >
+                                  <Volume2 className="w-3 h-3" />
+                                  <span>{lang === 'ar' ? 'سماع' : 'Hear'}</span>
+                                </button>
+                                <button
+                                  type="button"
+                                  onClick={() => {
+                                    const nextClips = { ...(settings.voiceoverClips || {}) };
+                                    const nextDurs = { ...(settings.voiceoverClipDurations || {}) };
+                                    delete nextClips[selectedMove.ply];
+                                    delete nextDurs[selectedMove.ply];
+                                    onSettingsChange({
+                                      ...settings,
+                                      voiceoverClips: nextClips,
+                                      voiceoverClipDurations: nextDurs,
+                                    });
+                                  }}
+                                  className="text-red-400 hover:text-red-300 cursor-pointer"
+                                  title={t.actions.delete}
+                                >
+                                  <Trash2 className="w-3 h-3" />
+                                </button>
+                              </>
                             )}
                           </div>
                         </div>
@@ -3428,6 +4014,235 @@ export const VideoStudio: React.FC<VideoStudioProps> = ({
                           </label>
                         </div>
                       </div>
+
+                      {/* Complete Hypothetical Line / Variation Replay Builder (1, 2 or Custom Branch) */}
+                      {(() => {
+                        const hMode = currentAnn.hypotheticalMode || 'auto';
+                        const hAnchor = currentAnn.hypotheticalAnchor ?? settings.ghostAnchorDefault ?? 'before';
+                        const hBaseFen = hAnchor === 'after' ? selectedMove.afterFen : selectedMove.beforeFen;
+                        const hVal = validateHypotheticalMovesInput(hBaseFen, hypotheticalDraftText);
+                        const engineSans =
+                          hAnchor === 'before'
+                            ? selectedMove.analysis?.bestContinuationSan?.length
+                              ? selectedMove.analysis.bestContinuationSan
+                              : selectedMove.analysis?.bestMoveSan
+                              ? [selectedMove.analysis.bestMoveSan]
+                              : []
+                            : selectedMove.analysis?.opponentReplySan?.length
+                            ? selectedMove.analysis.opponentReplySan
+                            : selectedMove.analysis?.alternativeContinuationSan || [];
+                        const activeSlot = timeline.moveSlots.find(
+                          (sl) => sl.chapterIndex === 0 && sl.ply === selectedMove.ply
+                        );
+
+                        return (
+                          <div className="space-y-2.5 pt-2.5 border-t border-emerald-500/25">
+                            <div className="flex items-center justify-between gap-2">
+                              <span className="text-[11px] font-bold text-emerald-300">
+                                {t.studio.hypotheticalDirectorTitle}
+                              </span>
+                              {activeSlot?.hypotheticalReplay && (
+                                <button
+                                  type="button"
+                                  onClick={() => {
+                                    setIsPlaying(false);
+                                    setCurrentTime(activeSlot.hypotheticalReplay!.startSec + 0.12);
+                                  }}
+                                  className="px-2 py-0.5 rounded bg-emerald-500/20 hover:bg-emerald-500/35 border border-emerald-400/40 text-[10px] font-bold text-emerald-200 cursor-pointer"
+                                >
+                                  {lang === 'ar' ? 'معاينة التفريع' : 'Preview Branch'}
+                                </button>
+                              )}
+                            </div>
+
+                            {/* Mode: Auto / Off / Custom */}
+                            <div className="grid grid-cols-3 gap-1.5">
+                              {(
+                                [
+                                  ['auto', t.studio.hypotheticalModeAuto],
+                                  ['off', t.studio.hypotheticalModeOff],
+                                  ['custom', t.studio.hypotheticalModeCustom],
+                                ] as const
+                              ).map(([mVal, mLbl]) => (
+                                <button
+                                  key={mVal}
+                                  type="button"
+                                  onClick={() => {
+                                    updateMoveAnnotation(selectedMove.ply, { hypotheticalMode: mVal });
+                                  }}
+                                  className={`py-1 px-2 rounded text-[11px] font-semibold cursor-pointer ${
+                                    hMode === mVal
+                                      ? mVal === 'off'
+                                        ? 'bg-red-500/25 border border-red-400 text-red-200'
+                                        : 'bg-emerald-500 text-[#0B0D11]'
+                                      : 'bg-[#12151C] border border-white/10 text-gray-300'
+                                  }`}
+                                >
+                                  {mLbl}
+                                </button>
+                              ))}
+                            </div>
+
+                            {hMode !== 'off' && (
+                              <div className="space-y-2 p-2.5 rounded-lg bg-[#12151C] border border-white/8">
+                                {/* Anchor Before / After */}
+                                <div className="grid grid-cols-2 gap-1.5">
+                                  {(
+                                    [
+                                      ['before', t.studio.anchorBefore],
+                                      ['after', t.studio.anchorAfter],
+                                    ] as const
+                                  ).map(([ancVal, ancLbl]) => (
+                                    <button
+                                      key={ancVal}
+                                      type="button"
+                                      onClick={() =>
+                                        updateMoveAnnotation(selectedMove.ply, {
+                                          hypotheticalMode: currentAnn.hypotheticalMode || 'custom',
+                                          hypotheticalAnchor: ancVal,
+                                        })
+                                      }
+                                      className={`py-1 px-1.5 rounded text-[10px] font-semibold cursor-pointer ${
+                                        hAnchor === ancVal
+                                          ? 'bg-emerald-500/20 border border-emerald-400 text-emerald-200'
+                                          : 'bg-[#0B0D11] border border-white/10 text-gray-400'
+                                      }`}
+                                    >
+                                      {ancLbl}
+                                    </button>
+                                  ))}
+                                </div>
+
+                                {/* Count 1..6 & Step Duration */}
+                                <div className="grid grid-cols-2 gap-2">
+                                  <div>
+                                    <div className="flex justify-between text-[10px] text-gray-400 mb-1">
+                                      <span>{t.studio.ghostMaxMovesLabel}</span>
+                                      <span className="font-mono text-emerald-300">
+                                        {currentAnn.hypotheticalCount ?? settings.ghostMaxMoves ?? 2}
+                                      </span>
+                                    </div>
+                                    <div className="grid grid-cols-6 gap-1">
+                                      {[1, 2, 3, 4, 5, 6].map((cnt) => {
+                                        const activeCnt = currentAnn.hypotheticalCount;
+                                        return (
+                                          <button
+                                            key={cnt}
+                                            type="button"
+                                            onClick={() =>
+                                              updateMoveAnnotation(selectedMove.ply, {
+                                                hypotheticalMode:
+                                                  currentAnn.hypotheticalMode === 'custom' ? 'custom' : 'auto',
+                                                hypotheticalCount: cnt,
+                                              })
+                                            }
+                                            className={`py-1 rounded text-[10px] font-mono font-bold cursor-pointer ${
+                                              activeCnt === cnt
+                                                ? 'bg-emerald-500 text-[#0B0D11]'
+                                                : 'bg-[#0B0D11] border border-white/10 text-gray-300'
+                                            }`}
+                                          >
+                                            {cnt}
+                                          </button>
+                                        );
+                                      })}
+                                    </div>
+                                  </div>
+
+                                  <div>
+                                    <div className="flex justify-between text-[10px] text-gray-400 mb-1">
+                                      <span>{t.studio.ghostStepSecLabel}</span>
+                                      <span className="font-mono text-emerald-300">
+                                        {(currentAnn.hypotheticalStepSec ?? settings.ghostStepSec ?? 1.15).toFixed(2)}s
+                                      </span>
+                                    </div>
+                                    <input
+                                      type="range"
+                                      min={0.55}
+                                      max={3.5}
+                                      step={0.05}
+                                      value={currentAnn.hypotheticalStepSec ?? settings.ghostStepSec ?? 1.15}
+                                      onChange={(e) =>
+                                        updateMoveAnnotation(selectedMove.ply, {
+                                          hypotheticalStepSec: Number(e.target.value),
+                                        })
+                                      }
+                                      className="w-full accent-emerald-400"
+                                    />
+                                  </div>
+                                </div>
+
+                                {/* Custom SAN Input + Fill from Engine */}
+                                <div className="space-y-1">
+                                  <div className="flex items-center justify-between gap-2">
+                                    <label className="text-[10px] text-gray-400">
+                                      {t.studio.hypotheticalMovesLabel}
+                                    </label>
+                                    {engineSans.length > 0 && (
+                                      <button
+                                        type="button"
+                                        onClick={() => {
+                                          const maxTake = currentAnn.hypotheticalCount ?? settings.ghostMaxMoves ?? 3;
+                                          const slice = engineSans.slice(0, maxTake);
+                                          const txt = slice.join(' ');
+                                          setHypotheticalDraftText(txt);
+                                          updateMoveAnnotation(selectedMove.ply, {
+                                            hypotheticalMode: 'custom',
+                                            hypotheticalMovesSan: slice,
+                                          });
+                                        }}
+                                        className="text-[10px] font-semibold text-[#D4A853] hover:underline cursor-pointer"
+                                      >
+                                        {t.studio.hypotheticalUseEngineBtn}
+                                      </button>
+                                    )}
+                                  </div>
+                                  <input
+                                    type="text"
+                                    dir="ltr"
+                                    value={hypotheticalDraftText}
+                                    onChange={(e) => {
+                                      const val = e.target.value;
+                                      setHypotheticalDraftText(val);
+                                      const check = validateHypotheticalMovesInput(hBaseFen, val);
+                                      updateMoveAnnotation(selectedMove.ply, {
+                                        hypotheticalMode: check.validSans.length > 0 ? 'custom' : currentAnn.hypotheticalMode,
+                                        hypotheticalMovesSan: check.validSans.length > 0 ? check.validSans : undefined,
+                                        ...(check.validSans.length > 0
+                                          ? { hypotheticalCount: Math.min(6, Math.max(1, check.validSans.length)) }
+                                          : {}),
+                                      });
+                                    }}
+                                    placeholder={
+                                      engineSans.length > 0
+                                        ? engineSans.slice(0, 3).join(' ')
+                                        : 'e.g. Nxf7+ Kxf7 Qf3+'
+                                    }
+                                    className="w-full rounded bg-[#0B0D11] border border-white/12 px-2.5 py-1.5 text-xs font-mono text-white focus:border-emerald-400 focus:outline-none"
+                                  />
+                                  {(hVal.validSans.length > 0 || hVal.invalidToken) && (
+                                    <div className="flex flex-wrap items-center gap-1 pt-0.5" dir="ltr">
+                                      {hVal.validSans.map((san, idx) => (
+                                        <span
+                                          key={`${san}-${idx}`}
+                                          className="px-1.5 py-0.5 rounded bg-emerald-500/20 border border-emerald-400/35 text-[10px] font-mono font-bold text-emerald-200"
+                                        >
+                                          {idx + 1}. {san}
+                                        </span>
+                                      ))}
+                                      {hVal.invalidToken && (
+                                        <span className="px-1.5 py-0.5 rounded bg-red-500/20 border border-red-400/40 text-[10px] font-mono text-red-300">
+                                          ? {hVal.invalidToken}
+                                        </span>
+                                      )}
+                                    </div>
+                                  )}
+                                </div>
+                              </div>
+                            )}
+                          </div>
+                        );
+                      })()}
 
                       {/* Custom Arrows on Video Board */}
                       <div className="space-y-2 pt-2 border-t border-white/8">
@@ -3818,6 +4633,130 @@ export const VideoStudio: React.FC<VideoStudioProps> = ({
 
                   <p className="text-[11px] text-gray-400 leading-relaxed">{t.studio.aiStoryDesc}</p>
 
+                  {/* Master Voiceover Volume Slider */}
+                  <div>
+                    <div className="flex justify-between text-[11px] text-gray-300 mb-1">
+                      <span>{t.studio.voiceVolumeLabel}</span>
+                      <span className="font-mono tabular-nums text-[#D4A853]">
+                        {Math.round((settings.voiceoverVolume ?? 1.05) * 100)}%
+                      </span>
+                    </div>
+                    <input
+                      type="range"
+                      min={0.2}
+                      max={1.6}
+                      step={0.05}
+                      value={settings.voiceoverVolume ?? 1.05}
+                      onChange={(e) =>
+                        onSettingsChange({ ...settings, voiceoverVolume: Number(e.target.value) })
+                      }
+                      className="w-full accent-[#D4A853]"
+                    />
+                  </div>
+
+                  {/* Direct Human Microphone & Audio File Studio for Intro & Outro */}
+                  <div className="rounded-lg bg-[#12151C] border border-emerald-500/25 p-2.5 space-y-2">
+                    <div className="flex items-center gap-1.5 text-[11px] font-bold text-emerald-300">
+                      <Mic className="w-3.5 h-3.5" />
+                      <span>{t.studio.micStudioTitle}</span>
+                    </div>
+                    {(
+                      [
+                        {
+                          key: 'intro',
+                          label: t.studio.introAudioLabel,
+                          audio: settings.introAudioBase64,
+                          dur: settings.introAudioDurationSec,
+                          onClear: () =>
+                            onSettingsChange({
+                              ...settings,
+                              introAudioBase64: undefined,
+                              introAudioDurationSec: undefined,
+                            }),
+                        },
+                        {
+                          key: 'outro',
+                          label: t.studio.outroAudioLabel,
+                          audio: settings.outroAudioBase64,
+                          dur: settings.outroAudioDurationSec,
+                          onClear: () =>
+                            onSettingsChange({
+                              ...settings,
+                              outroAudioBase64: undefined,
+                              outroAudioDurationSec: undefined,
+                            }),
+                        },
+                      ] as const
+                    ).map((slotRow) => {
+                      const isRec = recordingTargetKey === slotRow.key;
+                      return (
+                        <div
+                          key={slotRow.key}
+                          className="flex flex-wrap items-center justify-between gap-2 p-2 rounded bg-[#0B0D11] border border-white/8"
+                        >
+                          <div className="flex items-center gap-1.5">
+                            <span className="text-[11px] font-semibold text-gray-200">{slotRow.label}</span>
+                            {slotRow.dur && (
+                              <span className="px-1.5 py-0.5 rounded bg-emerald-500/15 text-emerald-300 text-[10px] font-mono">
+                                {slotRow.dur.toFixed(1)}s
+                              </span>
+                            )}
+                          </div>
+                          <div className="flex items-center gap-1.5">
+                            <button
+                              type="button"
+                              onClick={() => toggleRecordVoiceTarget(slotRow.key)}
+                              className={`inline-flex items-center gap-1 px-2 py-1 rounded text-[10px] font-semibold cursor-pointer ${
+                                isRec
+                                  ? 'bg-red-500/25 text-red-300 border border-red-400/40 animate-pulse'
+                                  : 'bg-white/8 hover:bg-white/15 text-gray-200'
+                              }`}
+                            >
+                              <Mic className="w-3 h-3" />
+                              <span>{isRec ? t.studio.stopRecBtn : t.studio.recordMicBtn}</span>
+                            </button>
+                            <label className="inline-flex items-center gap-1 px-2 py-1 rounded bg-white/8 hover:bg-white/15 text-[10px] font-semibold text-gray-200 cursor-pointer">
+                              <Upload className="w-3 h-3 text-[#D4A853]" />
+                              <span>{t.studio.uploadAudioBtn}</span>
+                              <input
+                                type="file"
+                                accept="audio/*"
+                                className="hidden"
+                                onChange={(e) => {
+                                  const f = e.target.files?.[0];
+                                  if (f) handleUploadAudioTarget(slotRow.key, f);
+                                  e.target.value = '';
+                                }}
+                              />
+                            </label>
+                            {slotRow.audio && (
+                              <>
+                                <button
+                                  type="button"
+                                  onClick={() =>
+                                    playVoiceoverClipBase64(slotRow.audio!, settings.voiceoverVolume ?? 1.05)
+                                  }
+                                  className="p-1 rounded bg-indigo-500/20 text-indigo-300 hover:bg-indigo-500/30 cursor-pointer"
+                                  title={t.studio.aiStoryPlaySeg}
+                                >
+                                  <Play className="w-3 h-3" />
+                                </button>
+                                <button
+                                  type="button"
+                                  onClick={slotRow.onClear}
+                                  className="p-1 rounded bg-red-500/15 text-red-400 hover:bg-red-500/25 cursor-pointer"
+                                  title={t.actions.delete}
+                                >
+                                  <Trash2 className="w-3 h-3" />
+                                </button>
+                              </>
+                            )}
+                          </div>
+                        </div>
+                      );
+                    })}
+                  </div>
+
                   {/* Style Mode Toggle (Fast Shorts vs Deep Analysis) */}
                   <div className="grid grid-cols-2 gap-2">
                     {(
@@ -3951,6 +4890,7 @@ export const VideoStudio: React.FC<VideoStudioProps> = ({
                               ...settings,
                               storySegments: undefined,
                               voiceoverClips: {},
+                              voiceoverClipDurations: undefined,
                               voiceoverEnabled: false,
                             });
                           }}
@@ -3984,6 +4924,7 @@ export const VideoStudio: React.FC<VideoStudioProps> = ({
                             : `Plies ${seg.startPly}–${seg.endPly}`;
 
                         const isSegPlaying = playingSegmentId === seg.id;
+                        const isSegRecording = recordingTargetKey === `seg:${seg.id}`;
                         return (
                           <div
                             key={seg.id}
@@ -3993,7 +4934,7 @@ export const VideoStudio: React.FC<VideoStudioProps> = ({
                                 : 'bg-[#12151C] border-white/8'
                             }`}
                           >
-                            <div className="flex items-center justify-between gap-2">
+                            <div className="flex flex-wrap items-center justify-between gap-2">
                               <div className="flex items-center gap-1.5 min-w-0">
                                 <span className="px-1.5 py-0.5 rounded bg-white/8 text-[10px] font-mono font-bold text-[#D4A853] shrink-0">
                                   {plyBadge}
@@ -4002,7 +4943,7 @@ export const VideoStudio: React.FC<VideoStudioProps> = ({
                                   {seg.title}
                                 </span>
                               </div>
-                              <div className="flex items-center gap-1.5 shrink-0">
+                              <div className="flex items-center gap-1 shrink-0">
                                 {seg.audioDurationSec ? (
                                   <span className="px-1.5 py-0.5 rounded bg-emerald-500/15 text-emerald-300 text-[10px] font-mono">
                                     {seg.audioDurationSec.toFixed(1)}s
@@ -4011,6 +4952,51 @@ export const VideoStudio: React.FC<VideoStudioProps> = ({
                                   <span className="text-[10px] text-gray-500">
                                     {lang === 'ar' ? 'بلا صوت' : 'No audio'}
                                   </span>
+                                )}
+                                <button
+                                  type="button"
+                                  onClick={() => toggleRecordVoiceTarget(`seg:${seg.id}`)}
+                                  className={`p-1 rounded border text-[10px] cursor-pointer ${
+                                    isSegRecording
+                                      ? 'bg-red-500/25 border-red-400 text-red-300 animate-pulse'
+                                      : 'bg-white/8 hover:bg-white/15 border-white/10 text-gray-200'
+                                  }`}
+                                  title={isSegRecording ? t.studio.stopRecBtn : t.studio.recordMicBtn}
+                                >
+                                  <Mic className="w-2.5 h-2.5" />
+                                </button>
+                                <label
+                                  className="p-1 rounded bg-white/8 hover:bg-white/15 border border-white/10 text-gray-200 cursor-pointer"
+                                  title={t.studio.uploadAudioBtn}
+                                >
+                                  <Upload className="w-2.5 h-2.5 text-[#D4A853]" />
+                                  <input
+                                    type="file"
+                                    accept="audio/*"
+                                    className="hidden"
+                                    onChange={(e) => {
+                                      const f = e.target.files?.[0];
+                                      if (f) handleUploadAudioTarget(`seg:${seg.id}`, f);
+                                      e.target.value = '';
+                                    }}
+                                  />
+                                </label>
+                                {seg.audioBase64 && (
+                                  <button
+                                    type="button"
+                                    onClick={() => {
+                                      const nextSegs = (settings.storySegments || []).map((item) =>
+                                        item.id === seg.id
+                                          ? { ...item, audioBase64: undefined, audioDurationSec: undefined }
+                                          : item
+                                      );
+                                      onSettingsChange({ ...settings, storySegments: nextSegs });
+                                    }}
+                                    className="p-1 rounded bg-red-500/15 hover:bg-red-500/25 border border-red-400/25 text-red-400 cursor-pointer"
+                                    title={t.actions.delete}
+                                  >
+                                    <Trash2 className="w-2.5 h-2.5" />
+                                  </button>
                                 )}
                                 <button
                                   type="button"
@@ -4047,9 +5033,9 @@ export const VideoStudio: React.FC<VideoStudioProps> = ({
                     </div>
                     <input
                       type="range"
-                      min={0.5}
+                      min={0.25}
                       max={3.0}
-                      step={0.1}
+                      step={0.05}
                       value={settings.animationSpeed}
                       onChange={(e) => onSettingsChange({ ...settings, animationSpeed: Number(e.target.value) })}
                       className="w-full accent-[#D4A853]"
@@ -4063,7 +5049,7 @@ export const VideoStudio: React.FC<VideoStudioProps> = ({
                     <input
                       type="range"
                       min={0.4}
-                      max={2.5}
+                      max={5.0}
                       step={0.05}
                       value={settings.moveDurationSec}
                       onChange={(e) => onSettingsChange({ ...settings, moveDurationSec: Number(e.target.value) })}

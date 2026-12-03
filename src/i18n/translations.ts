@@ -7,6 +7,7 @@ export interface Translations {
     dashboard: string;
     studio: string;
     analyze: string;
+    bots: string;
     import: string;
     templates: string;
     videos: string;
@@ -225,6 +226,42 @@ export interface Translations {
     downloadSrtBtn: string;
     downloadVttBtn: string;
     subtitlesHint: string;
+    ghostMaxMovesLabel: string;
+    ghostStepSecLabel: string;
+    ghostAnchorLabel: string;
+    anchorBefore: string;
+    anchorAfter: string;
+    hypotheticalDirectorTitle: string;
+    hypotheticalModeAuto: string;
+    hypotheticalModeOff: string;
+    hypotheticalModeCustom: string;
+    hypotheticalMovesLabel: string;
+    hypotheticalUseEngineBtn: string;
+    burnInCaptionsTitle: string;
+    burnInCaptionsToggle: string;
+    burnInStyleLabel: string;
+    burnInPositionLabel: string;
+    burnInSizeLabel: string;
+    burnInSourceLabel: string;
+    telemetryTitle: string;
+    showLiveEvalGraph: string;
+    showWinPercentMeter: string;
+    dynamicTempoTitle: string;
+    dynamicTempoToggle: string;
+    tempoOpeningMultLabel: string;
+    tempoCriticalMultLabel: string;
+    endScreenTitle: string;
+    endScreenToggle: string;
+    endScreenDurationLabel: string;
+    endScreenLeftPlaceholder: string;
+    endScreenRightPlaceholder: string;
+    voiceVolumeLabel: string;
+    micStudioTitle: string;
+    introAudioLabel: string;
+    outroAudioLabel: string;
+    recordMicBtn: string;
+    stopRecBtn: string;
+    uploadAudioBtn: string;
   };
   analyze: {
     title: string;
@@ -312,6 +349,39 @@ export interface Translations {
     channelDefaultsTitle: string;
     channelDefaultsHint: string;
   };
+  bots: {
+    title: string;
+    subtitle: string;
+    humanVsBot: string;
+    botVsBot: string;
+    positionDesignerBtn: string;
+    chooseBot: string;
+    playAs: string;
+    timeControl: string;
+    newMatch: string;
+    hint: string;
+    resign: string;
+    rematch: string;
+    turnIntoVideo: string;
+    startBattle: string;
+    pauseBattle: string;
+    resumeBattle: string;
+    stepMove: string;
+    speed: string;
+    thinking: string;
+    showEval: string;
+    hideEval: string;
+    returnToLive: string;
+    hvbEmptyHint: string;
+    bvbEmptyHint: string;
+    designerTitle: string;
+    designerSubtitle: string;
+    presetsTab: string;
+    customDesignerTab: string;
+    useCurrentLoadedGame: string;
+    customOpeningMovesLabel: string;
+    applyAndPlay: string;
+  };
 }
 
 export const TRANSLATIONS: Record<Language, Translations> = {
@@ -322,6 +392,7 @@ export const TRANSLATIONS: Record<Language, Translations> = {
       dashboard: 'Dashboard',
       studio: 'Create Video',
       analyze: 'Analyze',
+      bots: 'Play vs Bots',
       import: 'Import PGN',
       templates: 'Templates',
       videos: 'My Videos',
@@ -541,6 +612,42 @@ export const TRANSLATIONS: Record<Language, Translations> = {
       downloadSrtBtn: 'Download .SRT Subtitles',
       downloadVttBtn: 'Download .VTT',
       subtitlesHint: 'Exact video-synced closed captions & YouTube timestamp chapters ready for upload.',
+      ghostMaxMovesLabel: 'Max What-If Moves',
+      ghostStepSecLabel: 'Sec Per Hypothetical Move',
+      ghostAnchorLabel: 'Default What-If Branch',
+      anchorBefore: 'Alternative (Before Move)',
+      anchorAfter: 'Reply / Refutation (After)',
+      hypotheticalDirectorTitle: 'What-If Hypothetical Line (1, 2 or Full Branch)',
+      hypotheticalModeAuto: 'Auto',
+      hypotheticalModeOff: 'Off',
+      hypotheticalModeCustom: 'Custom Branch',
+      hypotheticalMovesLabel: 'Enter Moves (SAN, space-separated)',
+      hypotheticalUseEngineBtn: 'Fill Engine Line',
+      burnInCaptionsTitle: 'Burn-In Kinetic Subtitles',
+      burnInCaptionsToggle: 'Burn Animated Captions into Video',
+      burnInStyleLabel: 'Caption Style',
+      burnInPositionLabel: 'Position',
+      burnInSizeLabel: 'Font Size',
+      burnInSourceLabel: 'Caption Source',
+      telemetryTitle: 'Live Eval Graph & Win % Bar',
+      showLiveEvalGraph: 'Show Live Eval Advantage Graph',
+      showWinPercentMeter: 'Show Winning % Split Meter',
+      dynamicTempoTitle: 'Smart Dynamic Tempo',
+      dynamicTempoToggle: 'Auto-Speed Calm Openings & Slow Critical Moments',
+      tempoOpeningMultLabel: 'Opening Pace',
+      tempoCriticalMultLabel: 'Critical Slowdown',
+      endScreenTitle: 'Custom YouTube End Screen Slate',
+      endScreenToggle: 'Add End Screen (Subscribe + 2 Video Cards)',
+      endScreenDurationLabel: 'End Screen Duration (sec)',
+      endScreenLeftPlaceholder: 'Left Card Label (e.g. Watch Next)',
+      endScreenRightPlaceholder: 'Right Card Label (e.g. Best Game)',
+      voiceVolumeLabel: 'Voiceover Volume',
+      micStudioTitle: 'Human Mic & Uploaded Audio Studio',
+      introAudioLabel: 'Intro Voice Clip',
+      outroAudioLabel: 'Outro Voice Clip',
+      recordMicBtn: 'Record Mic',
+      stopRecBtn: 'Stop Rec',
+      uploadAudioBtn: 'Upload Audio',
     },
     analyze: {
       title: 'Stockfish 19 Game Analyzer',
@@ -628,6 +735,39 @@ export const TRANSLATIONS: Record<Language, Translations> = {
       channelDefaultsTitle: 'YouTube Channel Branding Defaults',
       channelDefaultsHint: 'Automatically applied when creating or importing new chess games.',
     },
+    bots: {
+      title: 'Play vs Bots & AI Arena',
+      subtitle: 'Challenge 20 rated bots from 250 to 3100 Elo, watch Bot vs Bot battles, or play from custom openings.',
+      humanVsBot: 'Human vs Bot',
+      botVsBot: 'Bot vs Bot',
+      positionDesignerBtn: 'Position & Opening Setup',
+      chooseBot: 'Choose Bot Opponent',
+      playAs: 'Play As',
+      timeControl: 'Time Control',
+      newMatch: 'New Match',
+      hint: 'Hint',
+      resign: 'Resign',
+      rematch: 'Rematch',
+      turnIntoVideo: 'Turn Match into Video',
+      startBattle: 'Start Battle',
+      pauseBattle: 'Pause',
+      resumeBattle: 'Resume',
+      stepMove: 'Step',
+      speed: 'Speed',
+      thinking: 'Thinking...',
+      showEval: 'Eval Bar',
+      hideEval: 'Hide Eval',
+      returnToLive: 'Return to Live Position',
+      hvbEmptyHint: 'Make a move on the board to begin playing against the selected bot.',
+      bvbEmptyHint: 'Press Start Battle to watch both bots play each other automatically.',
+      designerTitle: 'Design Position or Opening',
+      designerSubtitle: 'Start from famous openings, endgames, or design your own custom chess board.',
+      presetsTab: 'Openings & Challenges',
+      customDesignerTab: 'Custom Board Designer',
+      useCurrentLoadedGame: 'Play from Active Studio Game Position',
+      customOpeningMovesLabel: 'Or Enter Starting Moves (SAN / PGN)',
+      applyAndPlay: 'Apply & Start Match',
+    },
   },
   ar: {
     appName: 'SilentMate',
@@ -636,6 +776,7 @@ export const TRANSLATIONS: Record<Language, Translations> = {
       dashboard: 'الرئيسية',
       studio: 'إنشاء فيديو',
       analyze: 'تحليل المباراة',
+      bots: 'العب ضد البوت',
       import: 'استيراد PGN',
       templates: 'القوالب',
       videos: 'فيديوهاتي',
@@ -855,6 +996,42 @@ export const TRANSLATIONS: Record<Language, Translations> = {
       downloadSrtBtn: 'تنزيل ترجمة .SRT',
       downloadVttBtn: 'تنزيل .VTT',
       subtitlesHint: 'ملف ترجمة متزامن مع توقيت الفيديو بالمللي ثانية وفصول توقيت جاهزة للرفع على يوتيوب.',
+      ghostMaxMovesLabel: 'أقصى عدد نقلات تخيلية',
+      ghostStepSecLabel: 'مدة كل نقلة تخيلية (ث)',
+      ghostAnchorLabel: 'نقطة انطلاق التفريع الافتراضية',
+      anchorBefore: 'بديل قبل النقلة',
+      anchorAfter: 'رد أو تفريع بعد النقلة',
+      hypotheticalDirectorTitle: 'النقلات التخيلية والتفريعات (نقلة أو نقلتين أو تفريع)',
+      hypotheticalModeAuto: 'تلقائي',
+      hypotheticalModeOff: 'إيقاف',
+      hypotheticalModeCustom: 'تخصيص كامل',
+      hypotheticalMovesLabel: 'اكتب النقلات التخيلية (مثال: Nxf7+ Kxf7 Qf3+)',
+      hypotheticalUseEngineBtn: 'جلب تفريع المحرك',
+      burnInCaptionsTitle: 'ترجمة تفاعلية مدمجة داخل الفيديو',
+      burnInCaptionsToggle: 'حرق الترجمة المتزامنة كلمة بكلمة في الفيديو',
+      burnInStyleLabel: 'تصميم الترجمة',
+      burnInPositionLabel: 'موقع الظهور',
+      burnInSizeLabel: 'حجم الخط',
+      burnInSourceLabel: 'مصدر النص',
+      telemetryTitle: 'منحنى الأفضلية ومقياس نسبة الفوز',
+      showLiveEvalGraph: 'عرض منحنى التقييم المباشر (Eval Graph)',
+      showWinPercentMeter: 'عرض شريط احتمالية الفوز %',
+      dynamicTempoTitle: 'سرعة ديناميكية ذكية (Dynamic Tempo)',
+      dynamicTempoToggle: 'تسريع الافتتاحيات الهادئة وإبطاء اللقطات الحاسمة تلقائياً',
+      tempoOpeningMultLabel: 'سرعة الافتتاح الهادئ',
+      tempoCriticalMultLabel: 'تمديد اللقطات الحاسمة',
+      endScreenTitle: 'شاشة نهاية يوتيوب مخصصة (End Screen)',
+      endScreenToggle: 'إضافة شاشة نهاية (زر اشتراك + بطاقتي فيديو)',
+      endScreenDurationLabel: 'مدة شاشة النهاية (ث)',
+      endScreenLeftPlaceholder: 'عنوان البطاقة اليسرى (مثال: شاهد التالي)',
+      endScreenRightPlaceholder: 'عنوان البطاقة اليمنى (مثال: أفضل مباراة)',
+      voiceVolumeLabel: 'مستوى صوت المعلّق',
+      micStudioTitle: 'استوديو الميكروفون ورفع صوتك البشري',
+      introAudioLabel: 'صوت المقدمة',
+      outroAudioLabel: 'صوت الخاتمة',
+      recordMicBtn: 'تسجيل مايك',
+      stopRecBtn: 'إيقاف التسجيل',
+      uploadAudioBtn: 'رفع صوت',
     },
     analyze: {
       title: 'محلل الشطرنج — Stockfish 19',
@@ -941,6 +1118,39 @@ export const TRANSLATIONS: Record<Language, Translations> = {
       savedNotice: 'تم حفظ الإعدادات محلياً',
       channelDefaultsTitle: 'إعدادات هوية قناتك الافتراضية على يوتيوب',
       channelDefaultsHint: 'تُطبّق تلقائياً عند فتح أو استيراد أي مباراة جديدة في الاستوديو.',
+    },
+    bots: {
+      title: 'حلبة البوتات — العب ضد الذكاء الاصطناعي',
+      subtitle: 'تحدَّ 20 بوت بتصنيفات من 250 إلى 3100، شاهد معارك البوتات مع بعضها، أو العب من موقف وافتتاح من تصميمك.',
+      humanVsBot: 'أنت ضد البوت',
+      botVsBot: 'بوت ضد بوت',
+      positionDesignerBtn: 'تصميم الموقف والافتتاح',
+      chooseBot: 'اختر البوت',
+      playAs: 'العب بـ',
+      timeControl: 'الوقت',
+      newMatch: 'مباراة جديدة',
+      hint: 'تلميح',
+      resign: 'استسلام',
+      rematch: 'إعادة المواجهة',
+      turnIntoVideo: 'حوّل المباراة إلى فيديو',
+      startBattle: 'بدء المعركة',
+      pauseBattle: 'إيقاف مؤقت',
+      resumeBattle: 'استئناف',
+      stepMove: 'نقلة واحدة',
+      speed: 'السرعة',
+      thinking: 'يفكّر...',
+      showEval: 'شريط التقييم',
+      hideEval: 'إخفاء التقييم',
+      returnToLive: 'العودة للوضعية المباشرة',
+      hvbEmptyHint: 'حرّك أي قطعة على الرقعة لبدء المباراة ضد البوت.',
+      bvbEmptyHint: 'اضغط بدء المعركة لمشاهدة البوتين يلعبان تلقائياً ضد بعضهما.',
+      designerTitle: 'تصميم موقف أو افتتاحية مخصصة',
+      designerSubtitle: 'ابدأ من افتتاحيات عالمية، نهايات أدوار، أو رتب القطع بنفسك.',
+      presetsTab: 'افتتاحيات وتحديات جاهزة',
+      customDesignerTab: 'تصميم رقعة مخصصة',
+      useCurrentLoadedGame: 'اللعب من موقف المباراة المحمّلة حالياً',
+      customOpeningMovesLabel: 'أو اكتب نقلات الافتتاحية للبدء منها (اختياري)',
+      applyAndPlay: 'تطبيق وبدء اللعب',
     },
   },
 };
