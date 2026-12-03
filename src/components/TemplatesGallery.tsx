@@ -73,8 +73,8 @@ export const TemplatesGallery: React.FC<TemplatesGalleryProps> = ({
           <h1 className="text-2xl font-bold text-white">{t.nav.templates}</h1>
           <p className="text-sm text-gray-400 mt-1">
             {lang === 'ar'
-              ? '10 قوالب إنتاج احترافية مهيأة لليوتيوب والشورتس وريلز وتيك توك.'
-              : '10 original video templates engineered for widescreen broadcasts, Shorts, Reels, and TikTok.'}
+              ? `${VIDEO_TEMPLATES.length} قالباً إنتاجياً متنوعاً مهيأة لقبول قنوات يوتيوب والشورتس وريلز وتيك توك.`
+              : `${VIDEO_TEMPLATES.length} distinct video templates engineered for widescreen YouTube broadcasts, Shorts, Reels, and TikTok.`}
           </p>
         </div>
 
@@ -113,6 +113,9 @@ export const TemplatesGallery: React.FC<TemplatesGalleryProps> = ({
                     {tpl.defaultAspectRatio}
                   </span>
                 </div>
+                <p className="text-[11px] font-mono text-gray-400 mt-0.5">
+                  {lang === 'ar' ? tpl.categoryAr : tpl.categoryEn}
+                </p>
                 <p className="text-xs text-gray-400 mt-1.5 leading-relaxed">
                   {lang === 'ar' ? tpl.descriptionAr : tpl.descriptionEn}
                 </p>

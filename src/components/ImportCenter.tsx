@@ -94,7 +94,13 @@ export const ImportCenter: React.FC<ImportCenterProps> = ({
           max: 12,
         }),
       });
-      const data = (await res.json()) as { games?: RemoteProfileGame[]; error?: string };
+      const rawText = await res.text();
+      let data: { games?: RemoteProfileGame[]; error?: string } = {};
+      try {
+        data = JSON.parse(rawText) as { games?: RemoteProfileGame[]; error?: string };
+      } catch {
+        throw new Error('Server returned an unexpected response while fetching profile games.');
+      }
       if (!res.ok) {
         throw new Error(data.error || 'Could not fetch player games');
       }
@@ -142,7 +148,13 @@ export const ImportCenter: React.FC<ImportCenterProps> = ({
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({ url: urlText.trim() }),
       });
-      const data = (await res.json()) as { pgn?: string; error?: string };
+      const rawText = await res.text();
+      let data: { pgn?: string; error?: string } = {};
+      try {
+        data = JSON.parse(rawText) as { pgn?: string; error?: string };
+      } catch {
+        throw new Error('Server returned an unexpected response while importing URL.');
+      }
       if (!res.ok || !data.pgn) {
         throw new Error(data.error || 'Could not import game from URL');
       }

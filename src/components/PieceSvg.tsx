@@ -13,16 +13,28 @@ export const PieceSvg: React.FC<PieceSvgProps> = ({ type, color, themeId, classN
   const theme = PIECE_THEMES[themeId] || PIECE_THEMES.classic_staunton;
   const fill = color === 'w' ? theme.whiteFill : theme.blackFill;
   const stroke = color === 'w' ? theme.whiteStroke : theme.blackStroke;
-  const detail = color === 'w' ? theme.whiteStroke : '#EAECEF';
+  const isOrnate =
+    themeId === 'gold_obsidian' ||
+    themeId === 'cyber_cyan' ||
+    themeId === 'crimson_imperial' ||
+    themeId === 'emerald_jade' ||
+    themeId === 'ruby_amber' ||
+    themeId === 'royal_woodcut';
+  const detail = color === 'w' ? theme.whiteStroke : isOrnate ? theme.accentStroke : '#EAECEF';
   const isMinimal = themeId === 'minimal_flat';
-  const isNeo = themeId === 'neo_geometric';
+  const isNeo = themeId === 'neo_geometric' || themeId === 'cyber_cyan';
   const sw = isMinimal ? 1.3 : isNeo ? 1.7 : 1.5;
 
   return (
     <svg
       viewBox="0 0 45 45"
       className={className}
-      style={{ filter: 'drop-shadow(0 2px 3px rgba(0,0,0,0.45))' }}
+      style={{
+        filter:
+          themeId === 'cyber_cyan'
+            ? 'drop-shadow(0 2px 4px rgba(34,211,238,0.45))'
+            : 'drop-shadow(0 2px 3px rgba(0,0,0,0.45))',
+      }}
       aria-hidden="true"
     >
       {type === 'p' && (

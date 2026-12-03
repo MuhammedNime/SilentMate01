@@ -1,3 +1,4 @@
+import 'dotenv/config';
 import express from 'express';
 import { createServer as createViteServer } from 'vite';
 import fs from 'node:fs';
@@ -90,6 +91,43 @@ function getStoryClientForKey(apiKey: string): GoogleGenAI {
     storyClientsCache.set(apiKey, client);
   }
   return client;
+}
+
+const waitMs = (ms: number) => new Promise((resolve) => setTimeout(resolve, ms));
+
+function isTransientGeminiError(err: unknown): boolean {
+  const msg = err instanceof Error ? err.message : String(err);
+  return /503|429|UNAVAILABLE|RESOURCE_EXHAUSTED|high demand|overloaded|temporarily|timeout|ECONNRESET|ETIMEDOUT/i.test(
+    msg
+  );
+}
+
+function isKeyOrQuotaError(err: unknown): boolean {
+  const msg = err instanceof Error ? err.message : String(err);
+  return /429|401|403|quota|exhausted|rate|limit|key|permission/i.test(msg);
+}
+
+function formatGeminiError(err: unknown, lang: 'en' | 'ar', fallbackText: string): string {
+  const raw = err instanceof Error ? err.message : String(err || fallbackText);
+  try {
+    const parsed = JSON.parse(raw) as { error?: { code?: number; message?: string; status?: string } };
+    if (parsed?.error?.status === 'UNAVAILABLE' || parsed?.error?.code === 503) {
+      return lang === 'ar'
+        ? 'خوادم Gemini تشهد ضغطاً مؤقتاً حالياً رغم إعادة المحاولة. يُرجى المحاولة بعد لحظات.'
+        : 'Gemini servers are experiencing temporary high demand. Please try again in a moment.';
+    }
+    if (parsed?.error?.message) {
+      return parsed.error.message;
+    }
+  } catch {
+    // Not raw JSON string
+  }
+  if (/503|UNAVAILABLE|high demand/i.test(raw)) {
+    return lang === 'ar'
+      ? 'خوادم Gemini تشهد ضغطاً مؤقتاً حالياً رغم إعادة المحاولة. يُرجى المحاولة بعد لحظات.'
+      : 'Gemini servers are experiencing temporary high demand. Please try again in a moment.';
+  }
+  return raw || fallbackText;
 }
 
 async function ensureRenderRoot() {
@@ -229,7 +267,7 @@ async function startServer() {
       });
     } catch (err) {
       const msg = err instanceof Error ? err.message : 'Failed to fetch remote game.';
-      return res.status(502).json({ error: msg });
+      return res.status(422).json({ error: msg });
     }
   });
 
@@ -378,7 +416,7 @@ async function startServer() {
       return res.json({ platform: 'chesscom', username, games: collected });
     } catch (err) {
       const msg = err instanceof Error ? err.message : 'Failed to fetch player games.';
-      return res.status(502).json({ error: msg });
+      return res.status(422).json({ error: msg });
     }
   });
 
@@ -488,10 +526,14 @@ async function startServer() {
   app.post('/api/tts', async (req, res) => {
     res.setHeader('Access-Control-Allow-Origin', '*');
     try {
+      const lang = req.body?.lang === 'ar' ? 'ar' : 'en';
       const apiKeys = getConfiguredGeminiKeys();
       if (apiKeys.length === 0) {
-        return res.status(503).json({
-          error: 'GEMINI_API_KEY is not configured in the server environment.',
+        return res.status(422).json({
+          error:
+            lang === 'ar'
+              ? 'مفتاح GEMINI_API_KEY غير مُعدّ في الخادم. أضف المفتاح في Settings > Secrets ثم أعد المحاولة.'
+              : 'GEMINI_API_KEY is not configured in the server environment. Please add it in Settings > Secrets.',
         });
       }
       const rawText = typeof req.body?.text === 'string' ? req.body.text.trim() : '';
@@ -499,7 +541,6 @@ async function startServer() {
         return res.status(400).json({ error: 'Text is required for speech synthesis.' });
       }
       const text = rawText.slice(0, 420);
-      const lang = req.body?.lang === 'ar' ? 'ar' : 'en';
       const requestedVoice = typeof req.body?.voiceName === 'string' ? req.body.voiceName.trim() : '';
       const voiceName: AllowedGeminiVoice = (ALLOWED_GEMINI_VOICES as readonly string[]).includes(
         requestedVoice
@@ -518,63 +559,72 @@ async function startServer() {
       const startOffset = ttsRoundRobinCursor % apiKeys.length;
       ttsRoundRobinCursor = (ttsRoundRobinCursor + 1) % 1_000_000;
 
+      const ttsModels = ['gemini-3.8-flash-lite-tts', 'gemini-3.8-flash-tts'] as const;
       let lastErr: unknown = null;
-      for (let attempt = 0; attempt < apiKeys.length; attempt++) {
-        const key = apiKeys[(startOffset + attempt) % apiKeys.length];
-        const ttsAi = getTtsClientForKey(key);
-        try {
-          const response = await ttsAi.models.generateContent({
-            model: 'gemini-3.8-flash-lite-tts',
-            contents: [
-              {
-                role: 'user',
-                parts: [
-                  {
-                    text,
-                    speechMetadata: { style },
-                  } as { text: string; speechMetadata: { style: string } },
-                ],
-              },
-            ],
-            config: {
-              responseModalities: ['AUDIO'],
-              speechConfig: {
-                voiceConfig: {
-                  prebuiltVoiceConfig: { voiceName },
+
+      outerTts: for (const modelName of ttsModels) {
+        const totalTries = Math.max(3, apiKeys.length * 2);
+        for (let attempt = 0; attempt < totalTries; attempt++) {
+          const key = apiKeys[(startOffset + attempt) % apiKeys.length];
+          const ttsAi = getTtsClientForKey(key);
+          try {
+            const response = await ttsAi.models.generateContent({
+              model: modelName,
+              contents: [
+                {
+                  role: 'user',
+                  parts: [
+                    {
+                      text,
+                      speechMetadata: { style },
+                    } as { text: string; speechMetadata: { style: string } },
+                  ],
+                },
+              ],
+              config: {
+                responseModalities: ['AUDIO'],
+                speechConfig: {
+                  voiceConfig: {
+                    prebuiltVoiceConfig: { voiceName },
+                  },
                 },
               },
-            },
-          });
+            });
 
-          const base64Audio = response.candidates?.[0]?.content?.parts?.[0]?.inlineData?.data;
-          if (!base64Audio) {
-            lastErr = new Error('TTS model returned no audio data.');
-            continue;
-          }
+            const base64Audio = response.candidates?.[0]?.content?.parts?.[0]?.inlineData?.data;
+            if (!base64Audio) {
+              lastErr = new Error('TTS model returned no audio data.');
+              continue;
+            }
 
-          return res.json({
-            audioBase64: base64Audio,
-            mimeType: 'audio/wav',
-            voiceName,
-          });
-        } catch (err) {
-          lastErr = err;
-          // Try next configured key on quota, rate limit, or auth errors
-          const errMsg = err instanceof Error ? err.message : String(err);
-          const shouldRetryNext =
-            /429|401|403|quota|exhausted|rate|limit|key|permission/i.test(errMsg) ||
-            attempt < apiKeys.length - 1;
-          if (!shouldRetryNext) {
-            break;
+            return res.json({
+              audioBase64: base64Audio,
+              mimeType: 'audio/wav',
+              voiceName,
+              model: modelName,
+            });
+          } catch (err) {
+            lastErr = err;
+            const transient = isTransientGeminiError(err);
+            const keyIssue = isKeyOrQuotaError(err);
+            if (!transient && !keyIssue) {
+              break outerTts;
+            }
+            if (attempt < totalTries - 1) {
+              await waitMs(transient ? 900 * Math.pow(1.8, Math.min(attempt, 2)) : 250);
+            }
           }
         }
       }
 
-      const msg = lastErr instanceof Error ? lastErr.message : 'TTS generation failed.';
-      return res.status(502).json({ error: msg });
+      return res.status(422).json({
+        error: formatGeminiError(lastErr, lang, 'TTS generation failed.'),
+      });
     } catch (err) {
-      const msg = err instanceof Error ? err.message : 'TTS generation failed.';
-      return res.status(502).json({ error: msg });
+      const langFallback = req.body?.lang === 'ar' ? 'ar' : 'en';
+      return res.status(422).json({
+        error: formatGeminiError(err, langFallback, 'TTS generation failed.'),
+      });
     }
   });
 
@@ -589,14 +639,16 @@ async function startServer() {
   app.post('/api/ai-story', async (req, res) => {
     res.setHeader('Access-Control-Allow-Origin', '*');
     try {
+      const lang = req.body?.lang === 'ar' ? 'ar' : 'en';
       const apiKeys = getConfiguredGeminiKeys();
       if (apiKeys.length === 0) {
-        return res.status(503).json({
-          error: 'GEMINI_API_KEY is not configured in the server environment.',
+        return res.status(422).json({
+          error:
+            lang === 'ar'
+              ? 'مفتاح GEMINI_API_KEY غير مُعدّ في الخادم. أضف المفتاح في Settings > Secrets ثم أعد المحاولة.'
+              : 'GEMINI_API_KEY is not configured in the server environment. Please add it in Settings > Secrets.',
         });
       }
-
-      const lang = req.body?.lang === 'ar' ? 'ar' : 'en';
       const styleMode = req.body?.styleMode === 'shorts' ? 'shorts' : 'deep';
       const white = typeof req.body?.white === 'string' ? req.body.white.slice(0, 50) : 'White';
       const black = typeof req.body?.black === 'string' ? req.body.black.slice(0, 50) : 'Black';
@@ -666,200 +718,212 @@ ${moveDigest}`;
       const startOffset = ttsRoundRobinCursor % apiKeys.length;
       ttsRoundRobinCursor = (ttsRoundRobinCursor + 1) % 1_000_000;
 
+      const storyModels = ['gemini-4-hydrogen', 'gemini-3.1-flash-lite'] as const;
       let lastErr: unknown = null;
-      for (let attempt = 0; attempt < apiKeys.length; attempt++) {
-        const key = apiKeys[(startOffset + attempt) % apiKeys.length];
-        const ai = getStoryClientForKey(key);
-        try {
-          const response = await ai.models.generateContent({
-            model: 'gemini-4-hydrogen',
-            contents: userPrompt,
-            config: {
-              systemInstruction,
-              responseMimeType: 'application/json',
-              responseSchema: {
-                type: Type.OBJECT,
-                properties: {
-                  segments: {
-                    type: Type.ARRAY,
-                    items: {
-                      type: Type.OBJECT,
-                      properties: {
-                        phase: {
-                          type: Type.STRING,
-                          description: "One of: intro, opening, middlegame, tactic, endgame, outro",
+
+      outerStory: for (const modelName of storyModels) {
+        const totalTries = Math.max(3, apiKeys.length * 2);
+        for (let attempt = 0; attempt < totalTries; attempt++) {
+          const key = apiKeys[(startOffset + attempt) % apiKeys.length];
+          const ai = getStoryClientForKey(key);
+          try {
+            const response = await ai.models.generateContent({
+              model: modelName,
+              contents: userPrompt,
+              config: {
+                systemInstruction,
+                responseMimeType: 'application/json',
+                responseSchema: {
+                  type: Type.OBJECT,
+                  properties: {
+                    segments: {
+                      type: Type.ARRAY,
+                      items: {
+                        type: Type.OBJECT,
+                        properties: {
+                          phase: {
+                            type: Type.STRING,
+                            description: "One of: intro, opening, middlegame, tactic, endgame, outro",
+                          },
+                          title: {
+                            type: Type.STRING,
+                            description: 'Short 2-5 word segment title',
+                          },
+                          startPly: { type: Type.INTEGER },
+                          endPly: { type: Type.INTEGER },
+                          text: {
+                            type: Type.STRING,
+                            description: 'Spoken commentary & on-screen analysis text',
+                          },
+                          highlightSq: {
+                            type: Type.STRING,
+                            description: 'Optional target chess square like e4 or h7',
+                          },
                         },
-                        title: {
-                          type: Type.STRING,
-                          description: 'Short 2-5 word segment title',
-                        },
-                        startPly: { type: Type.INTEGER },
-                        endPly: { type: Type.INTEGER },
-                        text: {
-                          type: Type.STRING,
-                          description: 'Spoken commentary & on-screen analysis text',
-                        },
-                        highlightSq: {
-                          type: Type.STRING,
-                          description: 'Optional target chess square like e4 or h7',
-                        },
+                        required: ['phase', 'title', 'startPly', 'endPly', 'text'],
                       },
-                      required: ['phase', 'title', 'startPly', 'endPly', 'text'],
                     },
                   },
+                  required: ['segments'],
                 },
-                required: ['segments'],
               },
-            },
-          });
+            });
 
-          const rawJson = (response.text ?? '{}').trim();
-          const parsed = JSON.parse(rawJson) as {
-            segments?: Array<{
-              phase?: string;
-              title?: string;
-              startPly?: number;
-              endPly?: number;
-              text?: string;
+            const rawJson = (response.text ?? '{}').trim();
+            const parsed = JSON.parse(rawJson) as {
+              segments?: Array<{
+                phase?: string;
+                title?: string;
+                startPly?: number;
+                endPly?: number;
+                text?: string;
+                highlightSq?: string;
+              }>;
+            };
+
+            const rawList = Array.isArray(parsed.segments) ? parsed.segments : [];
+            if (rawList.length === 0) {
+              lastErr = new Error('Gemini returned empty story segments.');
+              continue;
+            }
+
+            // Normalize strictly so intro (0), contiguous moves (1..totalPlies), and outro (totalPlies+1) never overlap
+            const allowedPhases = new Set(['intro', 'opening', 'middlegame', 'tactic', 'endgame', 'outro']);
+            const introRaw = rawList.find((s) => s.phase === 'intro' || Number(s.startPly) === 0);
+            const outroRaw = rawList.find(
+              (s) => s.phase === 'outro' || Number(s.startPly) > totalPlies
+            );
+            const middleRaw = rawList
+              .filter(
+                (s) =>
+                  s !== introRaw &&
+                  s !== outroRaw &&
+                  Number(s.endPly) >= 1 &&
+                  Number(s.startPly) <= totalPlies
+              )
+              .sort((a, b) => Number(a.startPly) - Number(b.startPly));
+
+            const normalized: Array<{
+              id: string;
+              phase: 'intro' | 'opening' | 'middlegame' | 'tactic' | 'endgame' | 'outro';
+              title: string;
+              startPly: number;
+              endPly: number;
+              text: string;
               highlightSq?: string;
-            }>;
-          };
-
-          const rawList = Array.isArray(parsed.segments) ? parsed.segments : [];
-          if (rawList.length === 0) {
-            lastErr = new Error('Gemini returned empty story segments.');
-            continue;
-          }
-
-          // Normalize strictly so intro (0), contiguous moves (1..totalPlies), and outro (totalPlies+1) never overlap
-          const allowedPhases = new Set(['intro', 'opening', 'middlegame', 'tactic', 'endgame', 'outro']);
-          const introRaw = rawList.find((s) => s.phase === 'intro' || Number(s.startPly) === 0);
-          const outroRaw = rawList.find(
-            (s) => s.phase === 'outro' || Number(s.startPly) > totalPlies
-          );
-          const middleRaw = rawList
-            .filter(
-              (s) =>
-                s !== introRaw &&
-                s !== outroRaw &&
-                Number(s.endPly) >= 1 &&
-                Number(s.startPly) <= totalPlies
-            )
-            .sort((a, b) => Number(a.startPly) - Number(b.startPly));
-
-          const normalized: Array<{
-            id: string;
-            phase: 'intro' | 'opening' | 'middlegame' | 'tactic' | 'endgame' | 'outro';
-            title: string;
-            startPly: number;
-            endPly: number;
-            text: string;
-            highlightSq?: string;
-          }> = [];
-
-          normalized.push({
-            id: 'seg_intro',
-            phase: 'intro',
-            title:
-              introRaw?.title?.trim() ||
-              (lang === 'ar' ? 'تقديم المواجهة' : 'Match Introduction'),
-            startPly: 0,
-            endPly: 0,
-            text:
-              introRaw?.text?.trim() ||
-              (lang === 'ar'
-                ? `مواجهة مثيرة بين ${white} و${black} في ${opening}.`
-                : `An exciting clash between ${white} and ${black} featuring the ${opening}.`),
-          });
-
-          let nextPly = 1;
-          for (let idx = 0; idx < middleRaw.length; idx++) {
-            if (nextPly > totalPlies) break;
-            const item = middleRaw[idx];
-            const isLastMiddle = idx === middleRaw.length - 1;
-            const rawEnd = Math.max(nextPly, Math.min(totalPlies, Number(item.endPly) || nextPly));
-            const endPly = isLastMiddle ? totalPlies : rawEnd;
-            const phaseCandidate = String(item.phase || 'middlegame');
-            const phase = (
-              allowedPhases.has(phaseCandidate) && phaseCandidate !== 'intro' && phaseCandidate !== 'outro'
-                ? phaseCandidate
-                : nextPly <= 10
-                ? 'opening'
-                : nextPly >= Math.max(12, totalPlies - 10)
-                ? 'endgame'
-                : 'middlegame'
-            ) as 'opening' | 'middlegame' | 'tactic' | 'endgame';
-
-            const sq =
-              typeof item.highlightSq === 'string' && /^[a-h][1-8]$/.test(item.highlightSq.trim())
-                ? item.highlightSq.trim()
-                : undefined;
+            }> = [];
 
             normalized.push({
-              id: `seg_m_${nextPly}_${endPly}`,
-              phase,
+              id: 'seg_intro',
+              phase: 'intro',
               title:
-                item.title?.trim() ||
-                (nextPly === endPly
-                  ? lang === 'ar'
-                    ? `نقلة ${Math.ceil(nextPly / 2)}`
-                    : `Move ${Math.ceil(nextPly / 2)}`
-                  : lang === 'ar'
-                  ? `النقلات ${nextPly}–${endPly}`
-                  : `Plies ${nextPly}–${endPly}`),
-              startPly: nextPly,
-              endPly,
-              text: String(item.text || '').trim(),
-              highlightSq: sq,
-            });
-            nextPly = endPly + 1;
-          }
-
-          if (nextPly <= totalPlies) {
-            normalized.push({
-              id: `seg_m_${nextPly}_${totalPlies}`,
-              phase: 'endgame',
-              title: lang === 'ar' ? 'الحسم والنهاية' : 'Decisive Finish',
-              startPly: nextPly,
-              endPly: totalPlies,
+                introRaw?.title?.trim() ||
+                (lang === 'ar' ? 'تقديم المواجهة' : 'Match Introduction'),
+              startPly: 0,
+              endPly: 0,
               text:
-                lang === 'ar'
-                  ? `تتصاعد الأحداث في المراحل الأخيرة نحو حسم المواجهة بنتيجة ${result}.`
-                  : `The final phase unfolds decisively toward the ${result} result.`,
+                introRaw?.text?.trim() ||
+                (lang === 'ar'
+                  ? `مواجهة مثيرة بين ${white} و${black} في ${opening}.`
+                  : `An exciting clash between ${white} and ${black} featuring the ${opening}.`),
             });
+
+            let nextPly = 1;
+            for (let idx = 0; idx < middleRaw.length; idx++) {
+              if (nextPly > totalPlies) break;
+              const item = middleRaw[idx];
+              const isLastMiddle = idx === middleRaw.length - 1;
+              const rawEnd = Math.max(nextPly, Math.min(totalPlies, Number(item.endPly) || nextPly));
+              const endPly = isLastMiddle ? totalPlies : rawEnd;
+              const phaseCandidate = String(item.phase || 'middlegame');
+              const phase = (
+                allowedPhases.has(phaseCandidate) && phaseCandidate !== 'intro' && phaseCandidate !== 'outro'
+                  ? phaseCandidate
+                  : nextPly <= 10
+                  ? 'opening'
+                  : nextPly >= Math.max(12, totalPlies - 10)
+                  ? 'endgame'
+                  : 'middlegame'
+              ) as 'opening' | 'middlegame' | 'tactic' | 'endgame';
+
+              const sq =
+                typeof item.highlightSq === 'string' && /^[a-h][1-8]$/.test(item.highlightSq.trim())
+                  ? item.highlightSq.trim()
+                  : undefined;
+
+              normalized.push({
+                id: `seg_m_${nextPly}_${endPly}`,
+                phase,
+                title:
+                  item.title?.trim() ||
+                  (nextPly === endPly
+                    ? lang === 'ar'
+                      ? `نقلة ${Math.ceil(nextPly / 2)}`
+                      : `Move ${Math.ceil(nextPly / 2)}`
+                    : lang === 'ar'
+                    ? `النقلات ${nextPly}–${endPly}`
+                    : `Plies ${nextPly}–${endPly}`),
+                startPly: nextPly,
+                endPly,
+                text: String(item.text || '').trim(),
+                highlightSq: sq,
+              });
+              nextPly = endPly + 1;
+            }
+
+            if (nextPly <= totalPlies) {
+              normalized.push({
+                id: `seg_m_${nextPly}_${totalPlies}`,
+                phase: 'endgame',
+                title: lang === 'ar' ? 'الحسم والنهاية' : 'Decisive Finish',
+                startPly: nextPly,
+                endPly: totalPlies,
+                text:
+                  lang === 'ar'
+                    ? `تتصاعد الأحداث في المراحل الأخيرة نحو حسم المواجهة بنتيجة ${result}.`
+                    : `The final phase unfolds decisively toward the ${result} result.`,
+              });
+            }
+
+            normalized.push({
+              id: 'seg_outro',
+              phase: 'outro',
+              title: outroRaw?.title?.trim() || (lang === 'ar' ? 'خاتمة المباراة' : 'Game Summary'),
+              startPly: totalPlies + 1,
+              endPly: totalPlies + 1,
+              text:
+                outroRaw?.text?.trim() ||
+                (lang === 'ar'
+                  ? `انتهت المباراة بنتيجة ${result} بعد صراع تكتيكي رائع.`
+                  : `The game concludes at ${result} after an instructive tactical battle.`),
+            });
+
+            return res.json({
+              segments: normalized.filter((s) => s.text.length > 0),
+              model: modelName,
+            });
+          } catch (err) {
+            lastErr = err;
+            const transient = isTransientGeminiError(err);
+            const keyIssue = isKeyOrQuotaError(err);
+            if (!transient && !keyIssue) {
+              break outerStory;
+            }
+            if (attempt < totalTries - 1) {
+              await waitMs(transient ? 900 * Math.pow(1.8, Math.min(attempt, 2)) : 250);
+            }
           }
-
-          normalized.push({
-            id: 'seg_outro',
-            phase: 'outro',
-            title: outroRaw?.title?.trim() || (lang === 'ar' ? 'خاتمة المباراة' : 'Game Summary'),
-            startPly: totalPlies + 1,
-            endPly: totalPlies + 1,
-            text:
-              outroRaw?.text?.trim() ||
-              (lang === 'ar'
-                ? `انتهت المباراة بنتيجة ${result} بعد صراع تكتيكي رائع.`
-                : `The game concludes at ${result} after an instructive tactical battle.`),
-          });
-
-          return res.json({
-            segments: normalized.filter((s) => s.text.length > 0),
-          });
-        } catch (err) {
-          lastErr = err;
-          const errMsg = err instanceof Error ? err.message : String(err);
-          const shouldRetryNext =
-            /429|401|403|quota|exhausted|rate|limit|key|permission/i.test(errMsg) ||
-            attempt < apiKeys.length - 1;
-          if (!shouldRetryNext) break;
         }
       }
 
-      const msg = lastErr instanceof Error ? lastErr.message : 'AI story analysis failed.';
-      return res.status(502).json({ error: msg });
+      return res.status(422).json({
+        error: formatGeminiError(lastErr, lang, 'AI story analysis failed.'),
+      });
     } catch (err) {
-      const msg = err instanceof Error ? err.message : 'AI story analysis failed.';
-      return res.status(502).json({ error: msg });
+      const langFallback = req.body?.lang === 'ar' ? 'ar' : 'en';
+      return res.status(422).json({
+        error: formatGeminiError(err, langFallback, 'AI story analysis failed.'),
+      });
     }
   });
 
@@ -1120,8 +1184,9 @@ async function getSession(id: string): Promise<RenderSession | null> {
 
   // Vite dev middleware or static dist serving
   if (process.env.NODE_ENV !== 'production') {
+    process.env.DISABLE_HMR ??= 'true';
     const vite = await createViteServer({
-      server: { middlewareMode: true },
+      server: { middlewareMode: true, hmr: false, ws: false },
       appType: 'spa',
     });
     app.use(vite.middlewares);

@@ -200,6 +200,18 @@ export interface Translations {
     viralTrapsTab: string;
     customBgTitle: string;
     uploadCustomBg: string;
+    uniqueMixBtn: string;
+    uniqueMixDesc: string;
+    youtubePackTitle: string;
+    boardFrameStyleLabel: string;
+    squareTextureLabel: string;
+    ambientEffectLabel: string;
+    introStyleLabel: string;
+    pieceMotionLabel: string;
+    showMoveHistoryRibbon: string;
+    youtubeSubscribePrompt: string;
+    youtubeSubscribeTextLabel: string;
+    youtubeSubscribePlaceholder: string;
   };
   analyze: {
     title: string;
@@ -489,6 +501,18 @@ export const TRANSLATIONS: Record<Language, Translations> = {
       viralTrapsTab: 'Viral Traps',
       customBgTitle: 'Custom Video Wallpaper',
       uploadCustomBg: 'Upload Wallpaper',
+      uniqueMixBtn: 'Unique YouTube Style Mix',
+      uniqueMixDesc: 'Generates a fresh, non-repeating combo of template, board, pieces, frame, backdrop, lighting FX & music for every upload.',
+      youtubePackTitle: 'YouTube Originality & Variety Pack',
+      boardFrameStyleLabel: 'Board Frame',
+      squareTextureLabel: 'Square Texture',
+      ambientEffectLabel: 'Studio Lighting FX',
+      introStyleLabel: 'Intro Card Layout',
+      pieceMotionLabel: 'Piece Motion Feel',
+      showMoveHistoryRibbon: 'Live Move History Ribbon',
+      youtubeSubscribePrompt: 'YouTube Subscribe CTA on Outro',
+      youtubeSubscribeTextLabel: 'Subscribe CTA Text',
+      youtubeSubscribePlaceholder: 'SUBSCRIBE FOR MORE CHESS',
     },
     analyze: {
       title: 'Stockfish 19 Game Analyzer',
@@ -776,6 +800,18 @@ export const TRANSLATIONS: Record<Language, Translations> = {
       viralTrapsTab: 'أفخاخ شطرنجية',
       customBgTitle: 'خلفية فيديو مخصصة',
       uploadCustomBg: 'تغيير الخلفية',
+      uniqueMixBtn: 'خلطة يوتيوب فريدة بضغطة زر',
+      uniqueMixDesc: 'يولّد تركيبة متكاملة ومختلفة في كل مرة (قالب، رقعة، قطع، إطار، خلفية، إضاءة، وموسيقى) لقبول القناة وتميّز فيديوهاتك.',
+      youtubePackTitle: 'حزمة التميّز وقبول قنوات يوتيوب',
+      boardFrameStyleLabel: 'إطار الرقعة',
+      squareTextureLabel: 'خامة المربعات',
+      ambientEffectLabel: 'مؤثرات الإضاءة والجو',
+      introStyleLabel: 'تصميم بطاقة المقدمة',
+      pieceMotionLabel: 'أسلوب حركة القطع',
+      showMoveHistoryRibbon: 'شريط سجل النقلات المباشر',
+      youtubeSubscribePrompt: 'شعار الاشتراك في الخاتمة (Subscribe)',
+      youtubeSubscribeTextLabel: 'نص زر الاشتراك',
+      youtubeSubscribePlaceholder: 'اشترك في القناة للمزيد من الشطرنج',
     },
     analyze: {
       title: 'محلل الشطرنج — Stockfish 19',

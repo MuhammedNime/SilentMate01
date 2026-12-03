@@ -21,6 +21,7 @@ import {
   Plus,
   RotateCcw,
   Scissors,
+  Shuffle,
   SkipBack,
   SkipForward,
   Sparkles,
@@ -30,6 +31,7 @@ import {
   Volume2,
   VolumeX,
   Wand2,
+  Youtube,
 } from 'lucide-react';
 import { CURATED_GAMES } from '../data/masterGames';
 import {
@@ -40,6 +42,7 @@ import {
   PIECE_THEMES,
   VIDEO_TEMPLATES,
   createSettingsFromTemplate,
+  createUniqueYoutubeMixSettings,
   getGeminiVoicePersona,
   getOutputDimensions,
 } from '../data/themesAndTemplates';
@@ -90,16 +93,22 @@ import {
   type LoadedVideoAssets,
 } from '../services/videoFrameRenderer';
 import type {
+  AmbientEffectStyle,
   AppSettings,
   ArrowColor,
+  BoardFrameStyle,
   BrandPreset,
+  CaptionBgStyle,
   CommentaryStyleMode,
   GeminiVoiceId,
+  IntroCardStyle,
   Language,
   MoveClassification,
   ParsedGame,
+  PieceMotionStyle,
   PlaylistGameItem,
   RenderProgress,
+  SquareTextureStyle,
   StoryNarrationSegment,
   VideoMoveAnnotation,
   VideoProject,
@@ -468,7 +477,6 @@ export const VideoStudio: React.FC<VideoStudioProps> = ({
       autoEngineArrows: settings.autoEngineArrows,
       autoImpactFx: settings.autoImpactFx,
       showOutroSummary: settings.showOutroSummary,
-      captionBgStyle: settings.captionBgStyle,
       captionPlacement: settings.captionPlacement,
       whiteAvatarUrl: settings.whiteAvatarUrl,
       blackAvatarUrl: settings.blackAvatarUrl,
@@ -511,8 +519,16 @@ export const VideoStudio: React.FC<VideoStudioProps> = ({
       ghostReplayEnabled: settings.ghostReplayEnabled,
       showHeartbeatMeter: settings.showHeartbeatMeter,
       showAttackHeatmap: settings.showAttackHeatmap,
+      youtubeSubscribePrompt: settings.youtubeSubscribePrompt,
+      youtubeSubscribeText: settings.youtubeSubscribeText,
     });
     onSettingsChange(next);
+  };
+
+  const handleUniqueYoutubeMix = (preserveAspectRatio = true) => {
+    triggerHaptic('tap').catch(() => {});
+    const mixed = createUniqueYoutubeMixSettings(settings, lang, preserveAspectRatio);
+    onSettingsChange(mixed);
   };
 
   const handleCustomMusicUpload = (file: File) => {
@@ -993,6 +1009,14 @@ export const VideoStudio: React.FC<VideoStudioProps> = ({
         logoDriftSpeed: settings.logoDriftSpeed,
         captionPlacement: settings.captionPlacement,
         captionBgStyle: settings.captionBgStyle,
+        boardFrameStyle: settings.boardFrameStyle,
+        squareTexture: settings.squareTexture,
+        ambientEffect: settings.ambientEffect,
+        introStyle: settings.introStyle,
+        pieceMotionStyle: settings.pieceMotionStyle,
+        showMoveHistoryRibbon: settings.showMoveHistoryRibbon,
+        youtubeSubscribePrompt: settings.youtubeSubscribePrompt,
+        youtubeSubscribeText: settings.youtubeSubscribeText,
         exportQuality: settings.exportQuality,
         cleanFocusMode: settings.cleanFocusMode,
         voiceoverVoice: settings.voiceoverVoice,
@@ -1104,7 +1128,13 @@ export const VideoStudio: React.FC<VideoStudioProps> = ({
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({ url: urlInput.trim() }),
       });
-      const data = (await res.json()) as { pgn?: string; error?: string };
+      const rawText = await res.text();
+      let data: { pgn?: string; error?: string } = {};
+      try {
+        data = JSON.parse(rawText) as { pgn?: string; error?: string };
+      } catch {
+        throw new Error('Server returned an unexpected response while importing URL.');
+      }
       if (!res.ok || !data.pgn) {
         throw new Error(data.error || 'Failed to import URL');
       }
@@ -1656,10 +1686,24 @@ export const VideoStudio: React.FC<VideoStudioProps> = ({
             {/* TAB 1: TEMPLATES */}
             {activeTab === 'template' && (
               <div className="space-y-3">
+                <div className="rounded-xl border border-[#D4A853]/35 bg-gradient-to-br from-[#D4A853]/12 to-[#0E1117] p-3.5 space-y-2">
+                  <button
+                    type="button"
+                    onClick={() => handleUniqueYoutubeMix(false)}
+                    className="w-full inline-flex items-center justify-center gap-2 py-2.5 px-3 rounded-lg bg-[#D4A853] hover:bg-[#E2BA6A] text-[#0B0D11] text-xs font-extrabold transition-colors cursor-pointer"
+                  >
+                    <Shuffle className="w-4 h-4" />
+                    <span>{t.studio.uniqueMixBtn}</span>
+                  </button>
+                  <p className="text-[11px] text-gray-300 leading-relaxed">
+                    {t.studio.uniqueMixDesc}
+                  </p>
+                </div>
+
                 <p className="text-xs text-gray-400">
                   {lang === 'ar'
-                    ? 'اختر قالباً لضبط نسبة العرض والموسيقى والألوان تلقائياً.'
-                    : 'Select any of the 10 production templates to configure layout, pacing, and visual identity.'}
+                    ? `اختر من بين ${VIDEO_TEMPLATES.length} قالباً احترافياً لضبط التصميم ونسبة العرض والموسيقى والمؤثرات تلقائياً.`
+                    : `Select any of the ${VIDEO_TEMPLATES.length} production templates to configure layout, pacing, lighting FX, and visual identity.`}
                 </p>
                 <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
                   {VIDEO_TEMPLATES.map((tpl) => {
@@ -2198,6 +2242,197 @@ export const VideoStudio: React.FC<VideoStudioProps> = ({
                       <span className="truncate">{label}</span>
                     </label>
                   ))}
+                </div>
+
+                {/* YouTube Originality & Variety Pack */}
+                <div className="rounded-xl bg-gradient-to-br from-[#D4A853]/10 to-[#0B0D11] border border-[#D4A853]/30 p-3.5 space-y-3">
+                  <div className="flex items-center justify-between gap-2">
+                    <div className="flex items-center gap-2 text-xs font-bold text-white">
+                      <Youtube className="w-4 h-4 text-red-400 shrink-0" />
+                      <span>{t.studio.youtubePackTitle}</span>
+                    </div>
+                    <button
+                      type="button"
+                      onClick={() => handleUniqueYoutubeMix(true)}
+                      className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-lg bg-[#D4A853] hover:bg-[#E2BA6A] text-[#0B0D11] text-[11px] font-bold cursor-pointer shrink-0"
+                    >
+                      <Shuffle className="w-3 h-3" />
+                      <span>{lang === 'ar' ? 'تشكيلة جديدة' : 'New Mix'}</span>
+                    </button>
+                  </div>
+
+                  <div className="grid grid-cols-2 gap-2.5">
+                    <div>
+                      <label className="block text-[11px] font-medium text-gray-300 mb-1">
+                        {t.studio.boardFrameStyleLabel}
+                      </label>
+                      <select
+                        value={settings.boardFrameStyle || 'classic'}
+                        onChange={(e) =>
+                          onSettingsChange({
+                            ...settings,
+                            boardFrameStyle: e.target.value as BoardFrameStyle,
+                          })
+                        }
+                        className="w-full rounded-lg bg-[#12151C] border border-white/12 px-2.5 py-1.5 text-xs text-white"
+                      >
+                        <option value="classic">{lang === 'ar' ? 'إطار كلاسيكي' : 'Classic Matte'}</option>
+                        <option value="beveled_gold">{lang === 'ar' ? 'إطار ذهبي بارز' : 'Beveled Gold'}</option>
+                        <option value="neon_glow">{lang === 'ar' ? 'توهج نيون ساطع' : 'Neon Glow'}</option>
+                        <option value="double_inlay">{lang === 'ar' ? 'تطعيم مزدوج فاخر' : 'Double Inlay'}</option>
+                        <option value="minimal_border">{lang === 'ar' ? 'حد رفيع عصري' : 'Minimal Crisp'}</option>
+                      </select>
+                    </div>
+
+                    <div>
+                      <label className="block text-[11px] font-medium text-gray-300 mb-1">
+                        {t.studio.squareTextureLabel}
+                      </label>
+                      <select
+                        value={settings.squareTexture || 'flat'}
+                        onChange={(e) =>
+                          onSettingsChange({
+                            ...settings,
+                            squareTexture: e.target.value as SquareTextureStyle,
+                          })
+                        }
+                        className="w-full rounded-lg bg-[#12151C] border border-white/12 px-2.5 py-1.5 text-xs text-white"
+                      >
+                        <option value="flat">{lang === 'ar' ? 'مسطّح ناعم' : 'Smooth Clean'}</option>
+                        <option value="wood_grain">{lang === 'ar' ? 'عروق خشب طبيعي' : 'Wood Grain'}</option>
+                        <option value="marble_vein">{lang === 'ar' ? 'عروق رخام فاخر' : 'Marble Veins'}</option>
+                        <option value="subtle_grid">{lang === 'ar' ? 'شبكة تقنية دقيقة' : 'Subtle Tech Grid'}</option>
+                      </select>
+                    </div>
+
+                    <div>
+                      <label className="block text-[11px] font-medium text-gray-300 mb-1">
+                        {t.studio.ambientEffectLabel}
+                      </label>
+                      <select
+                        value={settings.ambientEffect || 'none'}
+                        onChange={(e) =>
+                          onSettingsChange({
+                            ...settings,
+                            ambientEffect: e.target.value as AmbientEffectStyle,
+                          })
+                        }
+                        className="w-full rounded-lg bg-[#12151C] border border-white/12 px-2.5 py-1.5 text-xs text-white"
+                      >
+                        <option value="none">{lang === 'ar' ? 'بدون إضاءة إضافية' : 'Clean Studio'}</option>
+                        <option value="floating_embers">{lang === 'ar' ? 'شرارات ذهبية متطايرة' : 'Floating Embers'}</option>
+                        <option value="spotlight_sweep">{lang === 'ar' ? 'كشاف إضاءة متحرك' : 'Spotlight Sweep'}</option>
+                        <option value="starfield">{lang === 'ar' ? 'نجوم فضائية متلألئة' : 'Deep Starfield'}</option>
+                        <option value="cinema_scanlines">{lang === 'ar' ? 'خطوط بث سينمائية' : 'Cinema Scanlines'}</option>
+                      </select>
+                    </div>
+
+                    <div>
+                      <label className="block text-[11px] font-medium text-gray-300 mb-1">
+                        {t.studio.introStyleLabel}
+                      </label>
+                      <select
+                        value={settings.introStyle || 'classic'}
+                        onChange={(e) =>
+                          onSettingsChange({
+                            ...settings,
+                            introStyle: e.target.value as IntroCardStyle,
+                          })
+                        }
+                        className="w-full rounded-lg bg-[#12151C] border border-white/12 px-2.5 py-1.5 text-xs text-white"
+                      >
+                        <option value="classic">{lang === 'ar' ? 'مقدمة البث الكلاسيكية' : 'Classic Title Slate'}</option>
+                        <option value="vs_poster">{lang === 'ar' ? 'بوستر مواجهة VS' : 'VS Clash Poster'}</option>
+                        <option value="breaking_news">{lang === 'ar' ? 'شريط عاجل إخباري' : 'Breaking News Banner'}</option>
+                        <option value="minimal_card">{lang === 'ar' ? 'بطاقة بيضاء/بسيطة' : 'Editorial Minimal Card'}</option>
+                      </select>
+                    </div>
+
+                    <div>
+                      <label className="block text-[11px] font-medium text-gray-300 mb-1">
+                        {t.studio.pieceMotionLabel}
+                      </label>
+                      <select
+                        value={settings.pieceMotionStyle || 'smooth'}
+                        onChange={(e) =>
+                          onSettingsChange({
+                            ...settings,
+                            pieceMotionStyle: e.target.value as PieceMotionStyle,
+                          })
+                        }
+                        className="w-full rounded-lg bg-[#12151C] border border-white/12 px-2.5 py-1.5 text-xs text-white"
+                      >
+                        <option value="smooth">{lang === 'ar' ? 'انسيابي ناعم' : 'Smooth Ease'}</option>
+                        <option value="snappy">{lang === 'ar' ? 'سريع وحاسم' : 'Snappy Tournament'}</option>
+                        <option value="elastic">{lang === 'ar' ? 'ارتداد ديناميكي' : 'Dynamic Bounce'}</option>
+                      </select>
+                    </div>
+
+                    <div>
+                      <label className="block text-[11px] font-medium text-gray-300 mb-1">
+                        {t.studio.captionStyle}
+                      </label>
+                      <select
+                        value={settings.captionBgStyle || 'dark'}
+                        onChange={(e) =>
+                          onSettingsChange({
+                            ...settings,
+                            captionBgStyle: e.target.value as CaptionBgStyle,
+                          })
+                        }
+                        className="w-full rounded-lg bg-[#12151C] border border-white/12 px-2.5 py-1.5 text-xs text-white"
+                      >
+                        <option value="dark">{lang === 'ar' ? 'داكن احترافي' : 'Obsidian Dark'}</option>
+                        <option value="gold">{lang === 'ar' ? 'ذهبي ملكي' : 'Royal Gold'}</option>
+                        <option value="crimson">{lang === 'ar' ? 'أحمر درامي' : 'Crimson Drama'}</option>
+                        <option value="emerald">{lang === 'ar' ? 'زمردي تحليلي' : 'Emerald Study'}</option>
+                        <option value="neon">{lang === 'ar' ? 'نيون سيبراني' : 'Cyber Neon'}</option>
+                        <option value="glass">{lang === 'ar' ? 'زجاجي أزرق' : 'Ice Glass'}</option>
+                      </select>
+                    </div>
+                  </div>
+
+                  <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
+                    <label className="flex items-center gap-2 p-2 rounded-lg bg-[#12151C] border border-white/8 text-[11px] text-gray-200 cursor-pointer">
+                      <input
+                        type="checkbox"
+                        checked={Boolean(settings.showMoveHistoryRibbon)}
+                        onChange={(e) =>
+                          onSettingsChange({ ...settings, showMoveHistoryRibbon: e.target.checked })
+                        }
+                        className="accent-[#D4A853]"
+                      />
+                      <span className="truncate">{t.studio.showMoveHistoryRibbon}</span>
+                    </label>
+                    <label className="flex items-center gap-2 p-2 rounded-lg bg-[#12151C] border border-white/8 text-[11px] text-gray-200 cursor-pointer">
+                      <input
+                        type="checkbox"
+                        checked={Boolean(settings.youtubeSubscribePrompt)}
+                        onChange={(e) =>
+                          onSettingsChange({ ...settings, youtubeSubscribePrompt: e.target.checked })
+                        }
+                        className="accent-red-500"
+                      />
+                      <span className="truncate">{t.studio.youtubeSubscribePrompt}</span>
+                    </label>
+                  </div>
+
+                  {settings.youtubeSubscribePrompt && (
+                    <div>
+                      <label className="block text-[10px] text-gray-400 mb-1">
+                        {t.studio.youtubeSubscribeTextLabel}
+                      </label>
+                      <input
+                        type="text"
+                        value={settings.youtubeSubscribeText || ''}
+                        onChange={(e) =>
+                          onSettingsChange({ ...settings, youtubeSubscribeText: e.target.value })
+                        }
+                        placeholder={t.studio.youtubeSubscribePlaceholder}
+                        className="w-full rounded-lg bg-[#12151C] border border-white/12 px-2.5 py-1.5 text-xs text-white focus:border-[#D4A853] focus:outline-none"
+                      />
+                    </div>
+                  )}
                 </div>
 
                 {/* Player Portrait Photos */}
@@ -3028,7 +3263,16 @@ export const VideoStudio: React.FC<VideoStudioProps> = ({
                               {t.studio.captionStyle}
                             </label>
                             <div className="grid grid-cols-3 gap-1">
-                              {(['dark', 'gold', 'crimson'] as const).map((st) => (
+                              {(
+                                [
+                                  ['dark', lang === 'ar' ? 'داكن' : 'Dark'],
+                                  ['gold', lang === 'ar' ? 'ذهبي' : 'Gold'],
+                                  ['crimson', lang === 'ar' ? 'أحمر' : 'Red'],
+                                  ['emerald', lang === 'ar' ? 'زمردي' : 'Green'],
+                                  ['neon', lang === 'ar' ? 'نيون' : 'Neon'],
+                                  ['glass', lang === 'ar' ? 'زجاجي' : 'Glass'],
+                                ] as const
+                              ).map(([st, label]) => (
                                 <button
                                   key={st}
                                   type="button"
@@ -3036,23 +3280,13 @@ export const VideoStudio: React.FC<VideoStudioProps> = ({
                                     onSettingsChange({ ...settings, captionBgStyle: st });
                                     jumpPreviewToPly(selectedMove.ply);
                                   }}
-                                  className={`py-1 rounded text-[11px] font-semibold cursor-pointer ${
+                                  className={`py-1 rounded text-[10px] font-semibold cursor-pointer ${
                                     (settings.captionBgStyle || 'dark') === st
                                       ? 'bg-[#D4A853] text-[#0B0D11]'
                                       : 'bg-[#12151C] text-gray-300 border border-white/8'
                                   }`}
                                 >
-                                  {st === 'dark'
-                                    ? lang === 'ar'
-                                      ? 'داكن'
-                                      : 'Dark'
-                                    : st === 'gold'
-                                    ? lang === 'ar'
-                                      ? 'ذهبي'
-                                      : 'Gold'
-                                    : lang === 'ar'
-                                    ? 'أحمر'
-                                    : 'Red'}
+                                  {label}
                                 </button>
                               ))}
                             </div>

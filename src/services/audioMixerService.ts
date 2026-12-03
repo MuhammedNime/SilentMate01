@@ -162,12 +162,25 @@ export function playLiveAudioTest(
         ? [110, 220, 329.63]
         : track === 'grandmaster_piano'
         ? [261.63, 329.63, 392.0]
+        : track === 'epic_orchestral'
+        ? [146.83, 220.0, 293.66, 440.0]
+        : track === 'lofi_chill_chess'
+        ? [196.0, 246.94, 293.66, 369.99]
+        : track === 'arabesque_oud_pulse'
+        ? [146.83, 155.56, 196.0, 220.0] // Hijaz preview
+        : track === 'dark_suspense_bass'
+        ? [73.42, 110.0, 155.56]
         : [146.83, 220.0, 261.63];
     freqs.forEach((f, idx) => {
       const t = now + idx * 0.08;
       const osc = ctx.createOscillator();
       const gain = ctx.createGain();
-      osc.type = track === 'electronic_pulse' ? 'sawtooth' : 'triangle';
+      osc.type =
+        track === 'electronic_pulse' || track === 'dark_suspense_bass'
+          ? 'sawtooth'
+          : track === 'lofi_chill_chess'
+          ? 'sine'
+          : 'triangle';
       osc.frequency.setValueAtTime(f, t);
       gain.gain.setValueAtTime(0.001, t);
       gain.gain.linearRampToValueAtTime(musicVolume * 0.16, t + 0.04);
@@ -359,104 +372,18 @@ export function startLiveBackgroundMusic(
     }
   }
 
-  const progressions: Record<Exclude<MusicTrackId, 'none'>, number[][]> = {
-    cinematic_tension: [
-      [146.83, 220.0, 261.63, 349.23],
-      [130.81, 196.0, 246.94, 329.63],
-      [116.54, 174.61, 220.0, 293.66],
-      [110.0, 164.81, 220.0, 277.18],
-    ],
-    grandmaster_piano: [
-      [130.81, 196.0, 246.94, 329.63],
-      [110.0, 164.81, 220.0, 293.66],
-      [174.61, 220.0, 261.63, 349.23],
-      [146.83, 196.0, 246.94, 329.63],
-    ],
-    electronic_pulse: [
-      [110.0, 220.0, 261.63, 329.63],
-      [130.81, 261.63, 329.63, 392.0],
-      [146.83, 293.66, 349.23, 440.0],
-      [123.47, 246.94, 293.66, 392.0],
-    ],
-    minimal_strings: [
-      [146.83, 220.0, 293.66],
-      [130.81, 196.0, 261.63],
-      [116.54, 174.61, 233.08],
-      [110.0, 164.81, 220.0],
-    ],
-  };
-
-  const chords = progressions[track];
-  const barLen = track === 'electronic_pulse' ? 2.1 : track === 'grandmaster_piano' ? 3.0 : 3.2;
+  const chords = MUSIC_PROGRESSIONS[track];
+  const barLen = getTrackBarLen(track);
   let barIdx = 0;
 
   const scheduleBar = (t: number) => {
     if (liveMusicTokenCounter !== token || liveMusicSession !== session) return;
     const chord = chords[barIdx % chords.length];
     barIdx++;
-    const segEnd = t + barLen;
-
-    if (track === 'cinematic_tension' || track === 'minimal_strings') {
-      chord.forEach((freq, idx) => {
-        const osc = ctx.createOscillator();
-        const filter = ctx.createBiquadFilter();
-        const g = ctx.createGain();
-        osc.type = idx === 0 ? 'sawtooth' : 'triangle';
-        osc.frequency.setValueAtTime(freq, t);
-        filter.type = 'lowpass';
-        filter.frequency.setValueAtTime(idx === 0 ? 360 : 760, t);
-        g.gain.setValueAtTime(0.001, t);
-        g.gain.linearRampToValueAtTime(idx === 0 ? 0.22 : 0.12, t + 0.6);
-        g.gain.setValueAtTime(idx === 0 ? 0.22 : 0.12, Math.max(t + 0.6, segEnd - 0.5));
-        g.gain.linearRampToValueAtTime(0.001, segEnd);
-        osc.connect(filter);
-        filter.connect(g);
-        g.connect(bus);
-        osc.start(t);
-        osc.stop(segEnd + 0.05);
-        session.sources.push(osc);
-      });
-    } else if (track === 'grandmaster_piano') {
-      const step = barLen / 4;
-      chord.forEach((freq, idx) => {
-        const nt = t + idx * step;
-        const osc = ctx.createOscillator();
-        const g = ctx.createGain();
-        osc.type = 'sine';
-        osc.frequency.setValueAtTime(freq * 1.5, nt);
-        g.gain.setValueAtTime(0.001, nt);
-        g.gain.linearRampToValueAtTime(0.24, nt + 0.02);
-        g.gain.exponentialRampToValueAtTime(0.001, nt + 1.8);
-        osc.connect(g);
-        g.connect(bus);
-        osc.start(nt);
-        osc.stop(nt + 1.85);
-        session.sources.push(osc);
-      });
-    } else if (track === 'electronic_pulse') {
-      const step = barLen / 8;
-      for (let s = 0; s < 8; s++) {
-        const nt = t + s * step;
-        const osc = ctx.createOscillator();
-        const filter = ctx.createBiquadFilter();
-        const g = ctx.createGain();
-        osc.type = 'sawtooth';
-        osc.frequency.setValueAtTime(chord[s % chord.length], nt);
-        filter.type = 'lowpass';
-        filter.frequency.setValueAtTime(950, nt);
-        filter.frequency.exponentialRampToValueAtTime(280, nt + step * 0.8);
-        g.gain.setValueAtTime(0.001, nt);
-        g.gain.linearRampToValueAtTime(0.18, nt + 0.01);
-        g.gain.exponentialRampToValueAtTime(0.001, nt + step * 0.85);
-        osc.connect(filter);
-        filter.connect(g);
-        g.connect(bus);
-        osc.start(nt);
-        osc.stop(nt + step * 0.9);
-        session.sources.push(osc);
-      }
-    }
-    if (session.sources.length > 64) {
+    scheduleMusicBarForTrack(ctx, bus, track, chord, t, barLen, t + barLen + 0.05, (node) =>
+      session.sources.push(node)
+    );
+    if (session.sources.length > 72) {
       session.sources.splice(0, session.sources.length - 48);
     }
   };
@@ -472,6 +399,279 @@ export function startLiveBackgroundMusic(
       nextBarStart += barLen;
     }
   }, 350);
+}
+
+const MUSIC_PROGRESSIONS: Record<Exclude<MusicTrackId, 'none'>, number[][]> = {
+  cinematic_tension: [
+    [146.83, 220.0, 261.63, 349.23],
+    [130.81, 196.0, 246.94, 329.63],
+    [116.54, 174.61, 220.0, 293.66],
+    [110.0, 164.81, 220.0, 277.18],
+  ],
+  grandmaster_piano: [
+    [130.81, 196.0, 246.94, 329.63],
+    [110.0, 164.81, 220.0, 293.66],
+    [174.61, 220.0, 261.63, 349.23],
+    [146.83, 196.0, 246.94, 329.63],
+  ],
+  electronic_pulse: [
+    [110.0, 220.0, 261.63, 329.63],
+    [130.81, 261.63, 329.63, 392.0],
+    [146.83, 293.66, 349.23, 440.0],
+    [123.47, 246.94, 293.66, 392.0],
+  ],
+  minimal_strings: [
+    [146.83, 220.0, 293.66],
+    [130.81, 196.0, 261.63],
+    [116.54, 174.61, 233.08],
+    [110.0, 164.81, 220.0],
+  ],
+  epic_orchestral: [
+    [146.83, 220.0, 293.66, 440.0], // Dm power
+    [116.54, 174.61, 233.08, 349.23], // Bb heroic
+    [130.81, 196.0, 261.63, 392.0], // C triumph
+    [110.0, 164.81, 220.0, 329.63], // Am dramatic
+  ],
+  lofi_chill_chess: [
+    [174.61, 220.0, 261.63, 329.63], // Fmaj7
+    [164.81, 196.0, 246.94, 293.66], // Em7
+    [146.83, 174.61, 220.0, 261.63], // Dm7
+    [130.81, 164.81, 196.0, 246.94], // Cmaj7
+  ],
+  arabesque_oud_pulse: [
+    [146.83, 155.56, 185.0, 220.0], // D Hijaz (D - Eb - F# - A)
+    [130.81, 155.56, 196.0, 233.08], // Cm color
+    [146.83, 185.0, 220.0, 293.66], // D Hijaz upper
+    [110.0, 146.83, 155.56, 220.0], // Pedal resolution
+  ],
+  dark_suspense_bass: [
+    [73.42, 110.0, 146.83, 155.56], // D minor b2 tension
+    [65.41, 98.0, 130.81, 155.56],
+    [61.74, 92.5, 130.81, 146.83],
+    [55.0, 82.41, 110.0, 138.59],
+  ],
+};
+
+function getTrackBarLen(track: Exclude<MusicTrackId, 'none'>): number {
+  if (track === 'electronic_pulse') return 2.1;
+  if (track === 'grandmaster_piano') return 3.0;
+  if (track === 'epic_orchestral') return 2.5;
+  if (track === 'lofi_chill_chess') return 2.9;
+  if (track === 'arabesque_oud_pulse') return 2.8;
+  if (track === 'dark_suspense_bass') return 2.6;
+  return 3.2;
+}
+
+function scheduleMusicBarForTrack(
+  ctx: BaseAudioContext,
+  bus: AudioNode,
+  track: Exclude<MusicTrackId, 'none'>,
+  chord: number[],
+  t: number,
+  barLen: number,
+  maxDurationSec: number,
+  onNode?: (node: AudioNode) => void
+) {
+  const segEnd = Math.min(maxDurationSec, t + barLen);
+
+  if (track === 'cinematic_tension' || track === 'minimal_strings') {
+    chord.forEach((freq, idx) => {
+      const osc = ctx.createOscillator();
+      const filter = ctx.createBiquadFilter();
+      const g = ctx.createGain();
+      osc.type = idx === 0 ? 'sawtooth' : 'triangle';
+      osc.frequency.setValueAtTime(freq, t);
+      filter.type = 'lowpass';
+      filter.frequency.setValueAtTime(idx === 0 ? 360 : 760, t);
+      g.gain.setValueAtTime(0.001, t);
+      g.gain.linearRampToValueAtTime(idx === 0 ? 0.22 : 0.12, Math.min(segEnd, t + 0.6));
+      g.gain.setValueAtTime(idx === 0 ? 0.22 : 0.12, Math.max(t + 0.6, segEnd - 0.5));
+      g.gain.linearRampToValueAtTime(0.001, segEnd);
+      osc.connect(filter);
+      filter.connect(g);
+      g.connect(bus);
+      osc.start(t);
+      osc.stop(segEnd + 0.05);
+      onNode?.(osc);
+    });
+  } else if (track === 'grandmaster_piano') {
+    const step = barLen / 4;
+    chord.forEach((freq, idx) => {
+      const noteStart = t + idx * step;
+      if (noteStart >= maxDurationSec) return;
+      const osc = ctx.createOscillator();
+      const g = ctx.createGain();
+      osc.type = 'sine';
+      osc.frequency.setValueAtTime(freq * 1.5, noteStart);
+      g.gain.setValueAtTime(0.001, noteStart);
+      g.gain.linearRampToValueAtTime(0.24, noteStart + 0.02);
+      g.gain.exponentialRampToValueAtTime(0.001, Math.min(maxDurationSec, noteStart + 1.8));
+      osc.connect(g);
+      g.connect(bus);
+      osc.start(noteStart);
+      osc.stop(Math.min(maxDurationSec, noteStart + 1.85));
+      onNode?.(osc);
+    });
+  } else if (track === 'electronic_pulse') {
+    const step = barLen / 8;
+    for (let s = 0; s < 8; s++) {
+      const nt = t + s * step;
+      if (nt >= maxDurationSec) break;
+      const osc = ctx.createOscillator();
+      const filter = ctx.createBiquadFilter();
+      const g = ctx.createGain();
+      osc.type = 'sawtooth';
+      osc.frequency.setValueAtTime(chord[s % chord.length], nt);
+      filter.type = 'lowpass';
+      filter.frequency.setValueAtTime(950, nt);
+      filter.frequency.exponentialRampToValueAtTime(280, nt + step * 0.8);
+      g.gain.setValueAtTime(0.001, nt);
+      g.gain.linearRampToValueAtTime(0.18, nt + 0.01);
+      g.gain.exponentialRampToValueAtTime(0.001, Math.min(maxDurationSec, nt + step * 0.85));
+      osc.connect(filter);
+      filter.connect(g);
+      g.connect(bus);
+      osc.start(nt);
+      osc.stop(Math.min(maxDurationSec, nt + step * 0.9));
+      onNode?.(osc);
+    }
+  } else if (track === 'epic_orchestral') {
+    // Rich heroic brass swell + rhythmic low ostinato
+    chord.forEach((freq, idx) => {
+      const osc = ctx.createOscillator();
+      const filter = ctx.createBiquadFilter();
+      const g = ctx.createGain();
+      osc.type = idx < 2 ? 'sawtooth' : 'triangle';
+      osc.frequency.setValueAtTime(freq, t);
+      filter.type = 'lowpass';
+      filter.frequency.setValueAtTime(idx === 0 ? 420 : 1200, t);
+      filter.frequency.linearRampToValueAtTime(idx === 0 ? 680 : 1900, Math.min(segEnd, t + 1.0));
+      g.gain.setValueAtTime(0.001, t);
+      g.gain.linearRampToValueAtTime(idx === 0 ? 0.24 : 0.13, Math.min(segEnd, t + 0.35));
+      g.gain.setValueAtTime(idx === 0 ? 0.24 : 0.13, Math.max(t + 0.4, segEnd - 0.35));
+      g.gain.linearRampToValueAtTime(0.001, segEnd);
+      osc.connect(filter);
+      filter.connect(g);
+      g.connect(bus);
+      osc.start(t);
+      osc.stop(segEnd + 0.05);
+      onNode?.(osc);
+    });
+  } else if (track === 'lofi_chill_chess') {
+    // Warm electric-piano style chords + mellow soft kick pulse
+    chord.forEach((freq) => {
+      const osc = ctx.createOscillator();
+      const filter = ctx.createBiquadFilter();
+      const g = ctx.createGain();
+      osc.type = 'sine';
+      osc.frequency.setValueAtTime(freq, t);
+      filter.type = 'lowpass';
+      filter.frequency.setValueAtTime(850, t);
+      g.gain.setValueAtTime(0.001, t);
+      g.gain.linearRampToValueAtTime(0.11, Math.min(segEnd, t + 0.08));
+      g.gain.exponentialRampToValueAtTime(0.001, segEnd);
+      osc.connect(filter);
+      filter.connect(g);
+      g.connect(bus);
+      osc.start(t);
+      osc.stop(segEnd + 0.04);
+      onNode?.(osc);
+    });
+    const beatStep = barLen / 4;
+    for (let b = 0; b < 4; b++) {
+      const bt = t + b * beatStep;
+      if (bt >= maxDurationSec) break;
+      const thump = ctx.createOscillator();
+      const tg = ctx.createGain();
+      thump.type = 'sine';
+      thump.frequency.setValueAtTime(b % 2 === 0 ? 92 : 68, bt);
+      thump.frequency.exponentialRampToValueAtTime(40, bt + 0.12);
+      tg.gain.setValueAtTime(0.001, bt);
+      tg.gain.linearRampToValueAtTime(0.18, bt + 0.01);
+      tg.gain.exponentialRampToValueAtTime(0.001, Math.min(maxDurationSec, bt + 0.18));
+      thump.connect(tg);
+      tg.connect(bus);
+      thump.start(bt);
+      thump.stop(Math.min(maxDurationSec, bt + 0.2));
+      onNode?.(thump);
+    }
+  } else if (track === 'arabesque_oud_pulse') {
+    // Deep D drone + plucked Hijaz maqam melody steps
+    const drone = ctx.createOscillator();
+    const df = ctx.createBiquadFilter();
+    const dg = ctx.createGain();
+    drone.type = 'triangle';
+    drone.frequency.setValueAtTime(chord[0] * 0.5, t);
+    df.type = 'lowpass';
+    df.frequency.setValueAtTime(340, t);
+    dg.gain.setValueAtTime(0.001, t);
+    dg.gain.linearRampToValueAtTime(0.2, Math.min(segEnd, t + 0.3));
+    dg.gain.linearRampToValueAtTime(0.001, segEnd);
+    drone.connect(df);
+    df.connect(dg);
+    dg.connect(bus);
+    drone.start(t);
+    drone.stop(segEnd + 0.05);
+    onNode?.(drone);
+
+    const step = barLen / 6;
+    const pattern = [0, 1, 2, 3, 2, 1];
+    for (let s = 0; s < 6; s++) {
+      const nt = t + s * step;
+      if (nt >= maxDurationSec) break;
+      const pl = ctx.createOscillator();
+      const pf = ctx.createBiquadFilter();
+      const pg = ctx.createGain();
+      pl.type = 'sawtooth';
+      pl.frequency.setValueAtTime(chord[pattern[s]] * 1.5, nt);
+      pf.type = 'bandpass';
+      pf.frequency.setValueAtTime(1100, nt);
+      pf.Q.setValueAtTime(1.6, nt);
+      pg.gain.setValueAtTime(0.001, nt);
+      pg.gain.linearRampToValueAtTime(0.15, nt + 0.015);
+      pg.gain.exponentialRampToValueAtTime(0.001, Math.min(maxDurationSec, nt + step * 0.92));
+      pl.connect(pf);
+      pf.connect(pg);
+      pg.connect(bus);
+      pl.start(nt);
+      pl.stop(Math.min(maxDurationSec, nt + step * 0.95));
+      onNode?.(pl);
+    }
+  } else if (track === 'dark_suspense_bass') {
+    // Sub-bass thriller pulse + eerie high harmonic bell
+    const sub = ctx.createOscillator();
+    const sf = ctx.createBiquadFilter();
+    const sg = ctx.createGain();
+    sub.type = 'sawtooth';
+    sub.frequency.setValueAtTime(chord[0], t);
+    sf.type = 'lowpass';
+    sf.frequency.setValueAtTime(260, t);
+    sg.gain.setValueAtTime(0.001, t);
+    sg.gain.linearRampToValueAtTime(0.26, Math.min(segEnd, t + 0.25));
+    sg.gain.linearRampToValueAtTime(0.001, segEnd);
+    sub.connect(sf);
+    sf.connect(sg);
+    sg.connect(bus);
+    sub.start(t);
+    sub.stop(segEnd + 0.05);
+    onNode?.(sub);
+
+    const bellTime = t + barLen * 0.45;
+    if (bellTime < maxDurationSec) {
+      const bell = ctx.createOscillator();
+      const bg = ctx.createGain();
+      bell.type = 'sine';
+      bell.frequency.setValueAtTime(chord[3] * 2, bellTime);
+      bg.gain.setValueAtTime(0.001, bellTime);
+      bg.gain.linearRampToValueAtTime(0.1, bellTime + 0.02);
+      bg.gain.exponentialRampToValueAtTime(0.001, Math.min(maxDurationSec, bellTime + 1.2));
+      bell.connect(bg);
+      bg.connect(bus);
+      bell.start(bellTime);
+      bell.stop(Math.min(maxDurationSec, bellTime + 1.25));
+      onNode?.(bell);
+    }
+  }
 }
 
 async function scheduleBackgroundMusic(
@@ -525,103 +725,12 @@ async function scheduleBackgroundMusic(
     }
   }
 
-  // Chord progressions in Hz (D minor / A minor cinematic palette)
-  const progressions: Record<Exclude<MusicTrackId, 'none'>, number[][]> = {
-    cinematic_tension: [
-      [146.83, 220.0, 261.63, 349.23], // Dm7
-      [130.81, 196.0, 246.94, 329.63], // Cmaj7
-      [116.54, 174.61, 220.0, 293.66], // Bbmaj7
-      [110.0, 164.81, 220.0, 277.18], // A7
-    ],
-    grandmaster_piano: [
-      [130.81, 196.0, 246.94, 329.63],
-      [110.0, 164.81, 220.0, 293.66],
-      [174.61, 220.0, 261.63, 349.23],
-      [146.83, 196.0, 246.94, 329.63],
-    ],
-    electronic_pulse: [
-      [110.0, 220.0, 261.63, 329.63],
-      [130.81, 261.63, 329.63, 392.0],
-      [146.83, 293.66, 349.23, 440.0],
-      [123.47, 246.94, 293.66, 392.0],
-    ],
-    minimal_strings: [
-      [146.83, 220.0, 293.66],
-      [130.81, 196.0, 261.63],
-      [116.54, 174.61, 233.08],
-      [110.0, 164.81, 220.0],
-    ],
-  };
-
-  const chords = progressions[track];
-  const barLen = track === 'electronic_pulse' ? 2.1 : track === 'grandmaster_piano' ? 3.0 : 3.2;
+  const chords = MUSIC_PROGRESSIONS[track];
+  const barLen = getTrackBarLen(track);
 
   for (let t = 0, bar = 0; t < durationSec; t += barLen, bar++) {
     const chord = chords[bar % chords.length];
-    const segEnd = Math.min(durationSec, t + barLen);
-
-    if (track === 'cinematic_tension' || track === 'minimal_strings') {
-      chord.forEach((freq, idx) => {
-        const osc = ctx.createOscillator();
-        const filter = ctx.createBiquadFilter();
-        const g = ctx.createGain();
-        osc.type = idx === 0 ? 'sawtooth' : 'triangle';
-        osc.frequency.setValueAtTime(freq, t);
-
-        filter.type = 'lowpass';
-        filter.frequency.setValueAtTime(idx === 0 ? 360 : 760, t);
-
-        g.gain.setValueAtTime(0.001, t);
-        g.gain.linearRampToValueAtTime(idx === 0 ? 0.22 : 0.12, t + 0.6);
-        g.gain.setValueAtTime(idx === 0 ? 0.22 : 0.12, Math.max(t + 0.6, segEnd - 0.5));
-        g.gain.linearRampToValueAtTime(0.001, segEnd);
-
-        osc.connect(filter);
-        filter.connect(g);
-        g.connect(musicBus);
-        osc.start(t);
-        osc.stop(segEnd + 0.05);
-      });
-    } else if (track === 'grandmaster_piano') {
-      const step = barLen / 4;
-      chord.forEach((freq, idx) => {
-        const noteStart = t + idx * step;
-        if (noteStart >= durationSec) return;
-        const osc = ctx.createOscillator();
-        const g = ctx.createGain();
-        osc.type = 'sine';
-        osc.frequency.setValueAtTime(freq * 1.5, noteStart);
-        g.gain.setValueAtTime(0.001, noteStart);
-        g.gain.linearRampToValueAtTime(0.24, noteStart + 0.02);
-        g.gain.exponentialRampToValueAtTime(0.001, Math.min(durationSec, noteStart + 1.8));
-        osc.connect(g);
-        g.connect(musicBus);
-        osc.start(noteStart);
-        osc.stop(Math.min(durationSec, noteStart + 1.85));
-      });
-    } else if (track === 'electronic_pulse') {
-      const step = barLen / 8;
-      for (let s = 0; s < 8; s++) {
-        const nt = t + s * step;
-        if (nt >= durationSec) break;
-        const osc = ctx.createOscillator();
-        const filter = ctx.createBiquadFilter();
-        const g = ctx.createGain();
-        osc.type = 'sawtooth';
-        osc.frequency.setValueAtTime(chord[s % chord.length], nt);
-        filter.type = 'lowpass';
-        filter.frequency.setValueAtTime(950, nt);
-        filter.frequency.exponentialRampToValueAtTime(280, nt + step * 0.8);
-        g.gain.setValueAtTime(0.001, nt);
-        g.gain.linearRampToValueAtTime(0.18, nt + 0.01);
-        g.gain.exponentialRampToValueAtTime(0.001, Math.min(durationSec, nt + step * 0.85));
-        osc.connect(filter);
-        filter.connect(g);
-        g.connect(musicBus);
-        osc.start(nt);
-        osc.stop(Math.min(durationSec, nt + step * 0.9));
-      }
-    }
+    scheduleMusicBarForTrack(ctx, musicBus, track, chord, t, barLen, durationSec);
   }
 }
 

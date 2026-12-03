@@ -1,11 +1,16 @@
 import { Chess } from 'chess.js';
 import { BACKGROUNDS, BOARD_THEMES, VIDEO_TEMPLATES } from '../data/themesAndTemplates';
 import type {
+  AmbientEffectStyle,
   ArrowColor,
   BoardArrow,
+  BoardFrameStyle,
+  CaptionBgStyle,
   GameMove,
   MoveClassification,
   ParsedGame,
+  PieceMotionStyle,
+  SquareTextureStyle,
   StoryNarrationSegment,
   VideoMoveAnnotation,
   VideoSettings,
@@ -445,6 +450,20 @@ export function computeTimeline(game: ParsedGame, settings: VideoSettings): Time
 function easeInOutCubic(t: number): number {
   const clamped = Math.max(0, Math.min(1, t));
   return clamped < 0.5 ? 4 * clamped * clamped * clamped : 1 - Math.pow(-2 * clamped + 2, 3) / 2;
+}
+
+function easePieceMotion(t: number, style: PieceMotionStyle = 'smooth'): number {
+  const c = Math.max(0, Math.min(1, t));
+  if (style === 'snappy') {
+    return 1 - Math.pow(1 - c, 3.4);
+  }
+  if (style === 'elastic') {
+    const base = easeInOutCubic(c);
+    if (c >= 1 || c <= 0) return base;
+    const bounce = Math.sin(c * Math.PI * 1.15) * (1 - c) * 0.09;
+    return Math.min(1.03, base + bounce);
+  }
+  return easeInOutCubic(c);
 }
 
 function squareToGrid(sq: string, flipped: boolean): { col: number; row: number } {
@@ -972,11 +991,60 @@ function wrapTextLines(
   return lines;
 }
 
+function getCaptionPalette(style: CaptionBgStyle, accent: string) {
+  if (style === 'gold') {
+    return {
+      fill: 'rgba(32, 24, 10, 0.93)',
+      stroke: 'rgba(212, 168, 83, 0.72)',
+      titleColor: '#FBBF24',
+      textColor: '#FEF3C7',
+    };
+  }
+  if (style === 'crimson') {
+    return {
+      fill: 'rgba(40, 11, 16, 0.93)',
+      stroke: 'rgba(248, 113, 113, 0.70)',
+      titleColor: '#FCA5A5',
+      textColor: '#FFF1F2',
+    };
+  }
+  if (style === 'emerald') {
+    return {
+      fill: 'rgba(8, 28, 20, 0.93)',
+      stroke: 'rgba(52, 211, 153, 0.68)',
+      titleColor: '#6EE7B7',
+      textColor: '#ECFDF5',
+    };
+  }
+  if (style === 'neon') {
+    return {
+      fill: 'rgba(9, 14, 29, 0.94)',
+      stroke: 'rgba(34, 211, 238, 0.80)',
+      titleColor: '#22D3EE',
+      textColor: '#E0F2FE',
+    };
+  }
+  if (style === 'glass') {
+    return {
+      fill: 'rgba(20, 26, 38, 0.76)',
+      stroke: 'rgba(255, 255, 255, 0.28)',
+      titleColor: accent,
+      textColor: '#F8FAFC',
+    };
+  }
+  return {
+    fill: 'rgba(13, 16, 23, 0.93)',
+    stroke: 'rgba(255, 255, 255, 0.16)',
+    titleColor: accent,
+    textColor: '#F3F4F6',
+  };
+}
+
 function drawCaptionCallout(
   ctx: CanvasRenderingContext2D,
   text: string,
   position: 'top' | 'bottom',
-  style: 'dark' | 'gold' | 'crimson',
+  style: CaptionBgStyle,
   boardX: number,
   boardY: number,
   boardSize: number,
@@ -987,6 +1055,7 @@ function drawCaptionCallout(
   const trimmed = text.trim();
   if (!trimmed || alpha <= 0.02) return;
 
+  const palette = getCaptionPalette(style, accent);
   const isRtl = hasArabicChars(trimmed);
   const fontSize = Math.round(16 * scale);
   const padX = Math.round(16 * scale);
@@ -1014,20 +1083,15 @@ function drawCaptionCallout(
   ctx.shadowBlur = 18 * scale;
   ctx.shadowOffsetY = 5 * scale;
 
-  ctx.fillStyle =
-    style === 'gold'
-      ? 'rgba(30, 23, 10, 0.92)'
-      : style === 'crimson'
-      ? 'rgba(42, 10, 14, 0.92)'
-      : 'rgba(11, 13, 17, 0.92)';
-  ctx.strokeStyle = style === 'gold' ? '#D4A853' : style === 'crimson' ? '#F87171' : accent;
+  ctx.fillStyle = palette.fill;
+  ctx.strokeStyle = palette.stroke;
   ctx.lineWidth = Math.max(1.5, 1.8 * scale);
   drawRoundedRect(ctx, bx, by, boxW, boxH, 10 * scale);
   ctx.fill();
   ctx.shadowColor = 'transparent';
   ctx.stroke();
 
-  ctx.fillStyle = style === 'gold' ? '#FDE68A' : '#FFFFFF';
+  ctx.fillStyle = palette.textColor;
   ctx.textAlign = 'center';
   ctx.textBaseline = 'middle';
   const centerX = bx + boxW / 2;
@@ -1046,7 +1110,7 @@ function drawDedicatedCommentaryCard(
   h: number,
   titleTag: string,
   text: string,
-  style: 'dark' | 'gold' | 'crimson',
+  style: CaptionBgStyle,
   badge: { label: string; symbol: string; color: string } | null,
   accent: string,
   scale: number,
@@ -1055,17 +1119,12 @@ function drawDedicatedCommentaryCard(
 ) {
   if (h < 42 * scale || alpha <= 0.02) return;
   const isRtl = hasArabicChars(text) || hasArabicChars(titleTag);
+  const palette = getCaptionPalette(style, accent);
 
   ctx.save();
   ctx.globalAlpha = alpha;
-  ctx.fillStyle =
-    style === 'gold'
-      ? 'rgba(32, 24, 10, 0.92)'
-      : style === 'crimson'
-      ? 'rgba(40, 11, 16, 0.92)'
-      : 'rgba(16, 20, 28, 0.94)';
-  ctx.strokeStyle =
-    style === 'gold' ? 'rgba(212, 168, 83, 0.65)' : style === 'crimson' ? 'rgba(248, 113, 113, 0.6)' : 'rgba(255, 255, 255, 0.14)';
+  ctx.fillStyle = palette.fill;
+  ctx.strokeStyle = palette.stroke;
   ctx.lineWidth = Math.max(1.2, 1.5 * scale);
   drawRoundedRect(ctx, x, y, w, h, 10 * scale);
   ctx.fill();
@@ -1074,7 +1133,7 @@ function drawDedicatedCommentaryCard(
   const pad = Math.round(14 * scale);
   // Header pill / tag
   ctx.font = `700 ${Math.round(11 * scale)}px "IBM Plex Sans Arabic", "JetBrains Mono", sans-serif`;
-  ctx.fillStyle = style === 'crimson' ? '#FCA5A5' : accent;
+  ctx.fillStyle = palette.titleColor;
   ctx.direction = isRtl ? 'rtl' : 'ltr';
   ctx.textAlign = isRtl ? 'right' : 'left';
   ctx.textBaseline = 'top';
@@ -1105,7 +1164,7 @@ function drawDedicatedCommentaryCard(
   const trimmed = text.trim();
   const bodyFontSize = Math.round((h > 110 * scale ? 14 : 13) * scale);
   ctx.font = `600 ${bodyFontSize}px "IBM Plex Sans Arabic", "Plus Jakarta Sans", sans-serif`;
-  ctx.fillStyle = style === 'gold' ? '#FEF3C7' : '#F3F4F6';
+  ctx.fillStyle = palette.textColor;
   ctx.textAlign = isRtl ? 'right' : 'left';
   ctx.textBaseline = 'top';
 
@@ -1546,11 +1605,155 @@ function getOrBuildBackgroundLayer(
     glow.addColorStop(1, 'rgba(0,0,0,0)');
     octx.fillStyle = glow;
     octx.fillRect(0, 0, width, height);
+
+    // Distinct procedural backdrop motifs per BackgroundId
+    if (bgId === 'cyber_grid') {
+      octx.save();
+      octx.strokeStyle = 'rgba(34, 211, 238, 0.11)';
+      octx.lineWidth = 1;
+      const step = Math.max(28, Math.round(Math.min(width, height) / 18));
+      for (let gx = 0; gx <= width; gx += step) {
+        octx.beginPath();
+        octx.moveTo(gx, 0);
+        octx.lineTo(gx, height);
+        octx.stroke();
+      }
+      for (let gy = 0; gy <= height; gy += step) {
+        octx.beginPath();
+        octx.moveTo(0, gy);
+        octx.lineTo(width, gy);
+        octx.stroke();
+      }
+      const magentaGlow = octx.createRadialGradient(
+        width * 0.85,
+        height * 0.2,
+        10,
+        width * 0.85,
+        height * 0.2,
+        width * 0.5
+      );
+      magentaGlow.addColorStop(0, 'rgba(168, 85, 247, 0.20)');
+      magentaGlow.addColorStop(1, 'rgba(0, 0, 0, 0)');
+      octx.fillStyle = magentaGlow;
+      octx.fillRect(0, 0, width, height);
+      octx.restore();
+    } else if (bgId === 'carbon_fiber') {
+      octx.save();
+      octx.strokeStyle = 'rgba(255, 255, 255, 0.035)';
+      octx.lineWidth = 2;
+      const diag = 16;
+      for (let d = -height; d < width + height; d += diag) {
+        octx.beginPath();
+        octx.moveTo(d, 0);
+        octx.lineTo(d + height, height);
+        octx.stroke();
+      }
+      octx.restore();
+    } else if (bgId === 'aurora_arena') {
+      octx.save();
+      const band1 = octx.createRadialGradient(width * 0.2, height * 0.25, 10, width * 0.2, height * 0.25, width * 0.65);
+      band1.addColorStop(0, 'rgba(52, 211, 153, 0.22)');
+      band1.addColorStop(1, 'rgba(0,0,0,0)');
+      octx.fillStyle = band1;
+      octx.fillRect(0, 0, width, height);
+
+      const band2 = octx.createRadialGradient(width * 0.82, height * 0.78, 10, width * 0.82, height * 0.78, width * 0.55);
+      band2.addColorStop(0, 'rgba(56, 189, 248, 0.20)');
+      band2.addColorStop(1, 'rgba(0,0,0,0)');
+      octx.fillStyle = band2;
+      octx.fillRect(0, 0, width, height);
+      octx.restore();
+    } else if (bgId === 'nordic_ice') {
+      octx.save();
+      octx.fillStyle = 'rgba(186, 230, 253, 0.04)';
+      octx.beginPath();
+      octx.moveTo(0, 0);
+      octx.lineTo(width * 0.48, 0);
+      octx.lineTo(width * 0.16, height);
+      octx.lineTo(0, height);
+      octx.closePath();
+      octx.fill();
+      octx.restore();
+    } else if (bgId === 'sunset_horizon') {
+      octx.save();
+      const sun = octx.createRadialGradient(width * 0.5, height * 0.95, 20, width * 0.5, height * 0.95, width * 0.72);
+      sun.addColorStop(0, 'rgba(251, 146, 60, 0.28)');
+      sun.addColorStop(0.5, 'rgba(225, 29, 72, 0.12)');
+      sun.addColorStop(1, 'rgba(0,0,0,0)');
+      octx.fillStyle = sun;
+      octx.fillRect(0, 0, width, height);
+      octx.restore();
+    } else if (bgId === 'royal_velvet' || bgId === 'emerald_vault') {
+      octx.save();
+      octx.strokeStyle = bgId === 'royal_velvet' ? 'rgba(192, 132, 252, 0.09)' : 'rgba(52, 211, 153, 0.09)';
+      octx.lineWidth = 1.5;
+      octx.beginPath();
+      octx.arc(width * 0.5, height * 0.5, Math.min(width, height) * 0.44, 0, Math.PI * 2);
+      octx.stroke();
+      octx.restore();
+    }
   }
 
-  if (BG_STAGE_CACHE.size > 16) BG_STAGE_CACHE.clear();
+  if (BG_STAGE_CACHE.size > 24) BG_STAGE_CACHE.clear();
   BG_STAGE_CACHE.set(key, off);
   return off;
+}
+
+function drawAmbientEffectOverlay(
+  ctx: CanvasRenderingContext2D,
+  width: number,
+  height: number,
+  timeSec: number,
+  effect: AmbientEffectStyle,
+  accent: string,
+  scale: number
+) {
+  if (!effect || effect === 'none') return;
+  ctx.save();
+  if (effect === 'floating_embers') {
+    for (let i = 0; i < 20; i++) {
+      const seed = (i * 137.5) % 100;
+      const speed = 0.045 + (i % 5) * 0.012;
+      const yFrac = 1 - ((seed / 100 + timeSec * speed) % 1);
+      const xFrac = ((i * 0.173 + 0.07) % 1) + Math.sin(timeSec * 0.9 + i) * 0.025;
+      const px = xFrac * width;
+      const py = yFrac * height;
+      const r = (1.6 + (i % 3) * 0.9) * scale;
+      const alpha = Math.sin(yFrac * Math.PI) * (0.28 + (i % 4) * 0.08);
+      ctx.globalAlpha = Math.max(0, alpha);
+      ctx.fillStyle = i % 3 === 0 ? '#FFFFFF' : accent;
+      ctx.beginPath();
+      ctx.arc(px, py, r, 0, Math.PI * 2);
+      ctx.fill();
+    }
+  } else if (effect === 'starfield') {
+    for (let i = 0; i < 28; i++) {
+      const xFrac = ((i * 0.317 + timeSec * 0.008) % 1);
+      const yFrac = ((i * 0.619 + 0.11) % 1);
+      const twinkle = 0.15 + 0.32 * (0.5 + 0.5 * Math.sin(timeSec * 2.4 + i * 1.7));
+      ctx.globalAlpha = twinkle;
+      ctx.fillStyle = i % 4 === 0 ? accent : '#E2E8F0';
+      ctx.beginPath();
+      ctx.arc(xFrac * width, yFrac * height, (1.1 + (i % 2) * 0.7) * scale, 0, Math.PI * 2);
+      ctx.fill();
+    }
+  } else if (effect === 'spotlight_sweep') {
+    const cx = width * (0.5 + 0.32 * Math.sin(timeSec * 0.35));
+    const cy = height * 0.18;
+    const beam = ctx.createRadialGradient(cx, cy, 10, cx, cy + height * 0.3, Math.max(width, height) * 0.55);
+    beam.addColorStop(0, 'rgba(255, 255, 255, 0.08)');
+    beam.addColorStop(0.5, 'rgba(212, 168, 83, 0.035)');
+    beam.addColorStop(1, 'rgba(0, 0, 0, 0)');
+    ctx.fillStyle = beam;
+    ctx.fillRect(0, 0, width, height);
+  } else if (effect === 'cinema_scanlines') {
+    ctx.fillStyle = 'rgba(0, 0, 0, 0.14)';
+    const step = Math.max(3, Math.round(4 * scale));
+    for (let sy = 0; sy < height; sy += step * 2) {
+      ctx.fillRect(0, sy, width, Math.max(1, scale));
+    }
+  }
+  ctx.restore();
 }
 
 export function renderVideoFrame(
@@ -1584,6 +1787,10 @@ export function renderVideoFrame(
     ctx.fillStyle = bg.primaryColor;
     ctx.fillRect(0, 0, width, height);
   }
+
+  // Deterministic ambient stage effect (particles / spotlight / stars / scanlines)
+  const activeAmbient: AmbientEffectStyle = settings.ambientEffect ?? tpl.ambientEffect ?? 'none';
+  drawAmbientEffectOverlay(ctx, width, height, timeSec, activeAmbient, tpl.accentColor, scale);
 
   // Determine active timeline phase & chapter
   const inViralHook = timeline.hookEnd > 0 && timeSec < timeline.hookEnd;
@@ -1656,7 +1863,7 @@ export function renderVideoFrame(
   const chapterInitFen = activeChapter?.initialBoardFen || activeGame.initialFen;
   const chapterAnnotations = activeChapter?.annotations || settings.moveAnnotations || {};
 
-  const easedT = easeInOutCubic(moveLocalT);
+  const easedT = easePieceMotion(moveLocalT, settings.pieceMotionStyle ?? tpl.pieceMotionStyle ?? 'smooth');
   const activeMove = !activeTransition && activeMoveIndex >= 0 ? activeGame.moves[activeMoveIndex] : null;
   const prevClipMove =
     !activeTransition && activeMoveIndex > chapterClipStart ? activeGame.moves[activeMoveIndex - 1] : null;
@@ -1819,9 +2026,11 @@ export function renderVideoFrame(
     ctx.restore();
   }
 
-  // 3. Draw Board Outer Frame (layered soft drop shadow without heavy CPU Gaussian blur)
+  // 3. Draw Board Outer Frame (with configurable frame styles for visual uniqueness)
   const renderBoardX = boardX + shakeX;
   const renderBoardY = boardY + shakeY;
+  const activeFrameStyle: BoardFrameStyle = settings.boardFrameStyle ?? tpl.boardFrameStyle ?? 'classic';
+  const effFramePad = activeFrameStyle === 'minimal_border' ? Math.round(5 * scale) : framePad;
 
   ctx.save();
   for (let s = 3; s >= 1; s--) {
@@ -1829,10 +2038,10 @@ export function renderVideoFrame(
     ctx.fillStyle = s === 3 ? 'rgba(0, 0, 0, 0.16)' : s === 2 ? 'rgba(0, 0, 0, 0.24)' : 'rgba(0, 0, 0, 0.34)';
     drawRoundedRect(
       ctx,
-      renderBoardX - framePad - expand * 0.5,
-      renderBoardY - framePad + expand * 0.45,
-      boardSize + framePad * 2 + expand,
-      boardSize + framePad * 2 + expand,
+      renderBoardX - effFramePad - expand * 0.5,
+      renderBoardY - effFramePad + expand * 0.45,
+      boardSize + effFramePad * 2 + expand,
+      boardSize + effFramePad * 2 + expand,
       cornerR + 4 + expand * 0.3
     );
     ctx.fill();
@@ -1840,27 +2049,63 @@ export function renderVideoFrame(
   ctx.fillStyle = boardTheme.frameColor;
   drawRoundedRect(
     ctx,
-    renderBoardX - framePad,
-    renderBoardY - framePad,
-    boardSize + framePad * 2,
-    boardSize + framePad * 2,
+    renderBoardX - effFramePad,
+    renderBoardY - effFramePad,
+    boardSize + effFramePad * 2,
+    boardSize + effFramePad * 2,
     cornerR + 4
   );
   ctx.fill();
   ctx.restore();
 
   ctx.save();
-  ctx.strokeStyle = 'rgba(255, 255, 255, 0.12)';
-  ctx.lineWidth = Math.max(1, 1.5 * scale);
+  if (activeFrameStyle === 'beveled_gold') {
+    const gGrad = ctx.createLinearGradient(
+      renderBoardX - effFramePad,
+      renderBoardY - effFramePad,
+      renderBoardX + boardSize + effFramePad,
+      renderBoardY + boardSize + effFramePad
+    );
+    gGrad.addColorStop(0, '#FDE68A');
+    gGrad.addColorStop(0.5, '#D4A853');
+    gGrad.addColorStop(1, '#926B27');
+    ctx.strokeStyle = gGrad;
+    ctx.lineWidth = Math.max(2, 2.8 * scale);
+  } else if (activeFrameStyle === 'neon_glow') {
+    ctx.shadowColor = tpl.accentColor;
+    ctx.shadowBlur = 14 * scale;
+    ctx.strokeStyle = tpl.accentColor;
+    ctx.lineWidth = Math.max(2, 2.4 * scale);
+  } else if (activeFrameStyle === 'double_inlay') {
+    ctx.strokeStyle = tpl.accentColor;
+    ctx.lineWidth = Math.max(1.2, 1.5 * scale);
+  } else {
+    ctx.strokeStyle = activeFrameStyle === 'minimal_border' ? 'rgba(255, 255, 255, 0.22)' : 'rgba(255, 255, 255, 0.12)';
+    ctx.lineWidth = Math.max(1, 1.5 * scale);
+  }
   drawRoundedRect(
     ctx,
-    renderBoardX - framePad,
-    renderBoardY - framePad,
-    boardSize + framePad * 2,
-    boardSize + framePad * 2,
+    renderBoardX - effFramePad,
+    renderBoardY - effFramePad,
+    boardSize + effFramePad * 2,
+    boardSize + effFramePad * 2,
     cornerR + 4
   );
   ctx.stroke();
+
+  if (activeFrameStyle === 'double_inlay') {
+    ctx.strokeStyle = 'rgba(255, 255, 255, 0.24)';
+    ctx.lineWidth = Math.max(1, 1.1 * scale);
+    drawRoundedRect(
+      ctx,
+      renderBoardX - effFramePad * 0.45,
+      renderBoardY - effFramePad * 0.45,
+      boardSize + effFramePad * 0.9,
+      boardSize + effFramePad * 0.9,
+      Math.max(2, cornerR + 1)
+    );
+    ctx.stroke();
+  }
   ctx.restore();
 
   // Compute Zoom Scale & Clamped Pan inside Chessboard Viewport
@@ -1933,6 +2178,59 @@ export function renderVideoFrame(
         squareSize + 0.6
       );
     }
+  }
+
+  // Subtle square surface texture (wood grain, marble vein, or crisp grid)
+  const activeSqTexture: SquareTextureStyle = settings.squareTexture ?? tpl.squareTexture ?? 'flat';
+  if (activeSqTexture !== 'flat') {
+    ctx.save();
+    if (activeSqTexture === 'wood_grain') {
+      ctx.strokeStyle = 'rgba(0, 0, 0, 0.055)';
+      ctx.lineWidth = Math.max(1, 1.2 * scale);
+      for (let i = 0; i < 16; i++) {
+        const gy = renderBoardY + ((i + 0.5) / 16) * boardSize;
+        ctx.beginPath();
+        ctx.moveTo(renderBoardX, gy);
+        ctx.bezierCurveTo(
+          renderBoardX + boardSize * 0.33,
+          gy + ((i % 2 === 0 ? 1 : -1) * 5 * scale),
+          renderBoardX + boardSize * 0.66,
+          gy - ((i % 2 === 0 ? 1 : -1) * 5 * scale),
+          renderBoardX + boardSize,
+          gy
+        );
+        ctx.stroke();
+      }
+    } else if (activeSqTexture === 'marble_vein') {
+      ctx.strokeStyle = 'rgba(255, 255, 255, 0.065)';
+      ctx.lineWidth = Math.max(1, 1.3 * scale);
+      for (let i = 0; i < 7; i++) {
+        const startOffset = (i / 7) * boardSize;
+        ctx.beginPath();
+        ctx.moveTo(renderBoardX + startOffset, renderBoardY);
+        ctx.quadraticCurveTo(
+          renderBoardX + boardSize * 0.5,
+          renderBoardY + startOffset * 0.65,
+          renderBoardX + boardSize,
+          renderBoardY + Math.min(boardSize, startOffset + boardSize * 0.35)
+        );
+        ctx.stroke();
+      }
+    } else if (activeSqTexture === 'subtle_grid') {
+      ctx.strokeStyle = 'rgba(255, 255, 255, 0.075)';
+      ctx.lineWidth = Math.max(0.8, 1 * scale);
+      for (let idx = 1; idx < 8; idx++) {
+        const lineX = renderBoardX + idx * squareSize;
+        const lineY = renderBoardY + idx * squareSize;
+        ctx.beginPath();
+        ctx.moveTo(lineX, renderBoardY);
+        ctx.lineTo(lineX, renderBoardY + boardSize);
+        ctx.moveTo(renderBoardX, lineY);
+        ctx.lineTo(renderBoardX + boardSize, lineY);
+        ctx.stroke();
+      }
+    }
+    ctx.restore();
   }
 
   // Last move highlight
@@ -2280,7 +2578,7 @@ export function renderVideoFrame(
   const placement = settings.captionPlacement || 'panel';
   let commentaryTitle = 'SILENTMATE COMMENTARY';
   let commentaryBody = '';
-  let commentaryStyle: 'dark' | 'gold' | 'crimson' = settings.captionBgStyle || 'dark';
+  let commentaryStyle: CaptionBgStyle = settings.captionBgStyle || tpl.captionBgStyle || 'dark';
   let countdownPill: string | undefined;
 
   if (inGhostReplay && activeMove?.analysis?.bestMoveSan) {
@@ -2681,7 +2979,7 @@ export function renderVideoFrame(
       ctx.stroke();
 
       if (
-        tpl.layoutStyle === 'analysis' &&
+        (tpl.layoutStyle === 'analysis' || tpl.layoutStyle === 'editorial' || tpl.layoutStyle === 'masterclass') &&
         activeGame.moves.some((m) => m.evalCp !== undefined || m.evalMate !== undefined)
       ) {
         drawMiniEvalGraph(
@@ -2725,6 +3023,41 @@ export function renderVideoFrame(
     }
   }
 
+  // Optional Recent-Moves History Ribbon (gives widescreen/square videos a distinct broadcast trail)
+  if (
+    settings.showMoveHistoryRibbon &&
+    !settings.cleanFocusMode &&
+    !inViralHook &&
+    !inIntro &&
+    !inOutro &&
+    !activeTransition &&
+    visibleMoveIndex >= 0
+  ) {
+    const ribMoves = activeGame.moves.slice(Math.max(0, visibleMoveIndex - 4), visibleMoveIndex + 1);
+    if (ribMoves.length > 0 && !isVertical) {
+      const ribH = Math.round(28 * scale);
+      const ribY = boardY + boardSize + effFramePad + Math.round(12 * scale);
+      if (ribY + ribH < height - 10 * scale) {
+        const ribText = ribMoves
+          .map((m) => `${m.moveNumber}${m.color === 'w' ? '.' : '..'}${m.san}`)
+          .join('   ·   ');
+        ctx.save();
+        ctx.fillStyle = 'rgba(14, 17, 24, 0.86)';
+        ctx.strokeStyle = 'rgba(255, 255, 255, 0.10)';
+        ctx.lineWidth = 1;
+        drawRoundedRect(ctx, boardX, ribY, boardSize, ribH, ribH / 2);
+        ctx.fill();
+        ctx.stroke();
+        ctx.font = `600 ${Math.round(11.5 * scale)}px "JetBrains Mono", monospace`;
+        ctx.fillStyle = '#E5E7EB';
+        ctx.textAlign = 'center';
+        ctx.textBaseline = 'middle';
+        ctx.fillText(ribText, boardX + boardSize / 2, ribY + ribH / 2 + 0.5);
+        ctx.restore();
+      }
+    }
+  }
+
   // 9. Progress Bar along bottom (hidden in Clean Focus Mode)
   if (!settings.cleanFocusMode) {
     ctx.save();
@@ -2751,7 +3084,7 @@ export function renderVideoFrame(
     );
   }
 
-  // 10B. Intro Overlay Slate (with player portraits + synced AI intro narration card)
+  // 10B. Intro Overlay Slate (4 distinct intro layouts + synced AI intro narration card)
   if (inIntro && timeline.introEnd > timeline.hookEnd) {
     const introSpan = timeline.introEnd - timeline.hookEnd;
     const introLocal = timeSec - timeline.hookEnd;
@@ -2761,68 +3094,185 @@ export function renderVideoFrame(
         : introLocal > introSpan - 0.45
         ? (introSpan - introLocal) / 0.45
         : 1;
-    ctx.save();
-    ctx.globalAlpha = Math.max(0, Math.min(1, introAlpha));
-    ctx.fillStyle = 'rgba(8, 10, 15, 0.85)';
-    ctx.fillRect(0, 0, width, height);
-
-    ctx.textAlign = 'center';
-    ctx.fillStyle = tpl.accentColor;
-    ctx.font = `600 ${Math.round(14 * scale)}px "JetBrains Mono", monospace`;
-    ctx.fillText(
-      isMultiGame
-        ? `${settings.tournamentName.toUpperCase()} · ${timeline.chapters.length} GAMES`
-        : settings.tournamentName.toUpperCase(),
-      width / 2,
-      height * 0.28
-    );
-
-    ctx.fillStyle = '#FFFFFF';
-    ctx.font = `800 ${Math.round(40 * scale)}px "IBM Plex Sans Arabic", "Outfit", sans-serif`;
-    ctx.fillText(settings.videoTitle.slice(0, 34), width / 2, height * 0.37);
-
-    if (!settings.guessTheEloMode && (assets.whiteAvatar || assets.blackAvatar)) {
-      const r = Math.round(30 * scale);
-      const yAv = height * 0.49;
-      const drawIntroAv = (img: HTMLImageElement | null, cx: number, isW: boolean) => {
-        ctx.save();
-        ctx.beginPath();
-        ctx.arc(cx, yAv, r, 0, Math.PI * 2);
-        ctx.fillStyle = isW ? '#F3F4F6' : '#1F2937';
-        ctx.fill();
-        ctx.clip();
-        if (img) ctx.drawImage(img, cx - r, yAv - r, r * 2, r * 2);
-        ctx.restore();
-        ctx.beginPath();
-        ctx.arc(cx, yAv, r, 0, Math.PI * 2);
-        ctx.strokeStyle = tpl.accentColor;
-        ctx.lineWidth = 2 * scale;
-        ctx.stroke();
-      };
-      drawIntroAv(assets.whiteAvatar, width / 2 - 170 * scale, true);
-      drawIntroAv(assets.blackAvatar, width / 2 + 170 * scale, false);
-    }
-
+    const activeIntroStyle = settings.introStyle ?? tpl.introStyle ?? 'classic';
     const introWhite = settings.guessTheEloMode ? 'White (???)' : `${rawWhiteName} (${rawWhiteRating})`;
     const introBlack = settings.guessTheEloMode ? 'Black (???)' : `${rawBlackName} (${rawBlackRating})`;
 
-    ctx.fillStyle = '#D1D5DB';
-    ctx.font = `600 ${Math.round(20 * scale)}px "Plus Jakarta Sans", sans-serif`;
-    ctx.fillText(
-      isMultiGame
-        ? `Game 1 / ${timeline.chapters.length}: ${introWhite}  vs  ${introBlack}`
-        : `${introWhite}  vs  ${introBlack}`,
-      width / 2,
-      height * (!settings.guessTheEloMode && (assets.whiteAvatar || assets.blackAvatar) ? 0.59 : 0.49)
-    );
+    ctx.save();
+    ctx.globalAlpha = Math.max(0, Math.min(1, introAlpha));
+    ctx.fillStyle = activeIntroStyle === 'minimal_card' ? 'rgba(8, 10, 15, 0.78)' : 'rgba(8, 10, 15, 0.88)';
+    ctx.fillRect(0, 0, width, height);
 
-    ctx.fillStyle = 'rgba(212, 168, 83, 0.9)';
-    ctx.font = `500 ${Math.round(15 * scale)}px "Plus Jakarta Sans", sans-serif`;
-    ctx.fillText(
-      `${activeGame.eco} · ${activeGame.openingName}`,
-      width / 2,
-      height * (!settings.guessTheEloMode && (assets.whiteAvatar || assets.blackAvatar) ? 0.65 : 0.56)
-    );
+    if (activeIntroStyle === 'vs_poster') {
+      // High-CTR Versus Poster with glowing side banners & center VS badge
+      const panelW = Math.min(width * 0.88, 760 * scale);
+      const panelH = Math.round(280 * scale);
+      const px = (width - panelW) / 2;
+      const py = height * 0.22;
+
+      ctx.fillStyle = 'rgba(15, 19, 28, 0.94)';
+      ctx.strokeStyle = tpl.accentColor;
+      ctx.lineWidth = Math.max(1.8, 2.2 * scale);
+      drawRoundedRect(ctx, px, py, panelW, panelH, 16 * scale);
+      ctx.fill();
+      ctx.stroke();
+
+      ctx.textAlign = 'center';
+      ctx.fillStyle = tpl.accentColor;
+      ctx.font = `700 ${Math.round(13 * scale)}px "JetBrains Mono", monospace`;
+      ctx.fillText(settings.tournamentName.toUpperCase().slice(0, 42), width / 2, py + Math.round(32 * scale));
+
+      ctx.fillStyle = '#FFFFFF';
+      ctx.font = `900 ${Math.round((isVertical ? 28 : 34) * scale)}px "IBM Plex Sans Arabic", "Outfit", sans-serif`;
+      ctx.fillText(settings.videoTitle.slice(0, 32), width / 2, py + Math.round(74 * scale));
+
+      const r = Math.round(34 * scale);
+      const avY = py + Math.round(154 * scale);
+      const leftCx = width / 2 - panelW * 0.25;
+      const rightCx = width / 2 + panelW * 0.25;
+      const drawVsAv = (img: HTMLImageElement | null, cx: number, isW: boolean) => {
+        ctx.save();
+        ctx.beginPath();
+        ctx.arc(cx, avY, r, 0, Math.PI * 2);
+        ctx.fillStyle = isW ? '#F3F4F6' : '#1F2937';
+        ctx.fill();
+        ctx.clip();
+        if (img) ctx.drawImage(img, cx - r, avY - r, r * 2, r * 2);
+        ctx.restore();
+        ctx.beginPath();
+        ctx.arc(cx, avY, r, 0, Math.PI * 2);
+        ctx.strokeStyle = isW ? '#FFFFFF' : tpl.accentColor;
+        ctx.lineWidth = 2.5 * scale;
+        ctx.stroke();
+      };
+      drawVsAv(assets.whiteAvatar, leftCx, true);
+      drawVsAv(assets.blackAvatar, rightCx, false);
+
+      ctx.fillStyle = tpl.accentColor;
+      ctx.font = `900 ${Math.round(28 * scale)}px "Outfit", sans-serif`;
+      ctx.fillText('VS', width / 2, avY + Math.round(8 * scale));
+
+      ctx.fillStyle = '#F3F4F6';
+      ctx.font = `700 ${Math.round(14.5 * scale)}px "Plus Jakarta Sans", sans-serif`;
+      ctx.fillText(introWhite.slice(0, 22), leftCx, avY + Math.round(56 * scale));
+      ctx.fillText(introBlack.slice(0, 22), rightCx, avY + Math.round(56 * scale));
+
+      ctx.fillStyle = 'rgba(209, 213, 219, 0.8)';
+      ctx.font = `500 ${Math.round(12.5 * scale)}px "JetBrains Mono", monospace`;
+      ctx.fillText(`${activeGame.eco} · ${activeGame.openingName}`.slice(0, 54), width / 2, py + panelH - Math.round(24 * scale));
+    } else if (activeIntroStyle === 'minimal_card') {
+      const cardW = Math.min(width * 0.84, 640 * scale);
+      const cardH = Math.round(210 * scale);
+      const cx = (width - cardW) / 2;
+      const cy = height * 0.28;
+      ctx.fillStyle = 'rgba(17, 21, 29, 0.94)';
+      ctx.strokeStyle = 'rgba(255, 255, 255, 0.16)';
+      ctx.lineWidth = 1.2 * scale;
+      drawRoundedRect(ctx, cx, cy, cardW, cardH, 12 * scale);
+      ctx.fill();
+      ctx.stroke();
+
+      // Accent top bar
+      ctx.fillStyle = tpl.accentColor;
+      drawRoundedRect(ctx, cx + 24 * scale, cy, cardW - 48 * scale, 4 * scale, 2 * scale);
+      ctx.fill();
+
+      ctx.textAlign = 'center';
+      ctx.fillStyle = tpl.accentColor;
+      ctx.font = `600 ${Math.round(12 * scale)}px "JetBrains Mono", monospace`;
+      ctx.fillText(settings.tournamentName.slice(0, 44), width / 2, cy + Math.round(38 * scale));
+
+      ctx.fillStyle = '#FFFFFF';
+      ctx.font = `800 ${Math.round((isVertical ? 28 : 34) * scale)}px "IBM Plex Sans Arabic", "Outfit", sans-serif`;
+      ctx.fillText(settings.videoTitle.slice(0, 32), width / 2, cy + Math.round(88 * scale));
+
+      ctx.fillStyle = '#D1D5DB';
+      ctx.font = `600 ${Math.round(16 * scale)}px "Plus Jakarta Sans", sans-serif`;
+      ctx.fillText(`${introWhite}  —  ${introBlack}`.slice(0, 48), width / 2, cy + Math.round(138 * scale));
+
+      ctx.fillStyle = '#9CA3AF';
+      ctx.font = `500 ${Math.round(12.5 * scale)}px "Plus Jakarta Sans", sans-serif`;
+      ctx.fillText(`${activeGame.eco} · ${activeGame.openingName}`.slice(0, 52), width / 2, cy + Math.round(174 * scale));
+    } else if (activeIntroStyle === 'breaking_news') {
+      const pillW = Math.round(240 * scale);
+      const pillH = Math.round(32 * scale);
+      ctx.fillStyle = '#EF4444';
+      drawRoundedRect(ctx, (width - pillW) / 2, height * 0.24, pillW, pillH, pillH / 2);
+      ctx.fill();
+
+      ctx.textAlign = 'center';
+      ctx.fillStyle = '#FFFFFF';
+      ctx.font = `800 ${Math.round(12.5 * scale)}px "JetBrains Mono", monospace`;
+      ctx.fillText(isMultiGame ? `CHESS MARATHON · ${timeline.chapters.length} GAMES` : 'FEATURED CHESS MATCH', width / 2, height * 0.24 + Math.round(20 * scale));
+
+      ctx.fillStyle = '#FFFFFF';
+      ctx.font = `900 ${Math.round((isVertical ? 32 : 42) * scale)}px "IBM Plex Sans Arabic", "Outfit", sans-serif`;
+      ctx.fillText(settings.videoTitle.slice(0, 30), width / 2, height * 0.37);
+
+      ctx.fillStyle = tpl.accentColor;
+      ctx.font = `700 ${Math.round(20 * scale)}px "Plus Jakarta Sans", sans-serif`;
+      ctx.fillText(`${introWhite}  vs  ${introBlack}`.slice(0, 48), width / 2, height * 0.46);
+
+      ctx.fillStyle = '#D1D5DB';
+      ctx.font = `500 ${Math.round(14 * scale)}px "JetBrains Mono", monospace`;
+      ctx.fillText(`${activeGame.eco} · ${activeGame.openingName}`.slice(0, 52), width / 2, height * 0.53);
+    } else {
+      // Classic intro slate
+      ctx.textAlign = 'center';
+      ctx.fillStyle = tpl.accentColor;
+      ctx.font = `600 ${Math.round(14 * scale)}px "JetBrains Mono", monospace`;
+      ctx.fillText(
+        isMultiGame
+          ? `${settings.tournamentName.toUpperCase()} · ${timeline.chapters.length} GAMES`
+          : settings.tournamentName.toUpperCase(),
+        width / 2,
+        height * 0.28
+      );
+
+      ctx.fillStyle = '#FFFFFF';
+      ctx.font = `800 ${Math.round(40 * scale)}px "IBM Plex Sans Arabic", "Outfit", sans-serif`;
+      ctx.fillText(settings.videoTitle.slice(0, 34), width / 2, height * 0.37);
+
+      if (!settings.guessTheEloMode && (assets.whiteAvatar || assets.blackAvatar)) {
+        const r = Math.round(30 * scale);
+        const yAv = height * 0.49;
+        const drawIntroAv = (img: HTMLImageElement | null, cx: number, isW: boolean) => {
+          ctx.save();
+          ctx.beginPath();
+          ctx.arc(cx, yAv, r, 0, Math.PI * 2);
+          ctx.fillStyle = isW ? '#F3F4F6' : '#1F2937';
+          ctx.fill();
+          ctx.clip();
+          if (img) ctx.drawImage(img, cx - r, yAv - r, r * 2, r * 2);
+          ctx.restore();
+          ctx.beginPath();
+          ctx.arc(cx, yAv, r, 0, Math.PI * 2);
+          ctx.strokeStyle = tpl.accentColor;
+          ctx.lineWidth = 2 * scale;
+          ctx.stroke();
+        };
+        drawIntroAv(assets.whiteAvatar, width / 2 - 170 * scale, true);
+        drawIntroAv(assets.blackAvatar, width / 2 + 170 * scale, false);
+      }
+
+      ctx.fillStyle = '#D1D5DB';
+      ctx.font = `600 ${Math.round(20 * scale)}px "Plus Jakarta Sans", sans-serif`;
+      ctx.fillText(
+        isMultiGame
+          ? `Game 1 / ${timeline.chapters.length}: ${introWhite}  vs  ${introBlack}`
+          : `${introWhite}  vs  ${introBlack}`,
+        width / 2,
+        height * (!settings.guessTheEloMode && (assets.whiteAvatar || assets.blackAvatar) ? 0.59 : 0.49)
+      );
+
+      ctx.fillStyle = 'rgba(212, 168, 83, 0.9)';
+      ctx.font = `500 ${Math.round(15 * scale)}px "Plus Jakarta Sans", sans-serif`;
+      ctx.fillText(
+        `${activeGame.eco} · ${activeGame.openingName}`,
+        width / 2,
+        height * (!settings.guessTheEloMode && (assets.whiteAvatar || assets.blackAvatar) ? 0.65 : 0.56)
+      );
+    }
     ctx.restore();
 
     if (activeStoryAnchor?.phase === 'intro' && activeStoryAnchor.text.trim()) {
@@ -2838,7 +3288,7 @@ export function renderVideoFrame(
         capH,
         activeStoryAnchor.title.trim() || 'INTRO',
         activeStoryAnchor.text.trim(),
-        'dark',
+        commentaryStyle,
         null,
         tpl.accentColor,
         scale,
@@ -2861,18 +3311,21 @@ export function renderVideoFrame(
     );
   }
 
-  // 11. Outro Result Card (with Guess-the-Elo Reveal + Multi-Game Series Score + AI Outro Caption)
+  // 11. Outro Result Card (with Guess-the-Elo Reveal + Series Score + YouTube Subscribe CTA)
   if (inOutro && timeline.totalDuration > timeline.movesEnd) {
     const outroElapsed = timeSec - timeline.movesEnd;
     const fadeIn = Math.min(1, outroElapsed / 0.45);
     const hasAnalyzed =
       settings.showOutroSummary !== false && activeGame.moves.some((m) => Boolean(m.analysis));
     const summary = hasAnalyzed ? computeGameAnalysisSummary(activeGame) : null;
+    const showSubCta = settings.youtubeSubscribePrompt !== false;
 
     ctx.save();
     ctx.globalAlpha = fadeIn;
     const cardW = Math.min(width * 0.86, 610 * scale);
-    const cardH = Math.round((summary || settings.guessTheEloMode ? 174 : 130) * scale);
+    const cardH = Math.round(
+      ((summary || settings.guessTheEloMode ? 174 : 130) + (showSubCta ? 38 : 0)) * scale
+    );
     const cx = (width - cardW) / 2;
     const cy = height - cardH - Math.round(34 * scale);
 
@@ -2887,7 +3340,7 @@ export function renderVideoFrame(
         capH,
         activeStoryAnchor.title.trim() || 'OUTRO',
         activeStoryAnchor.text.trim(),
-        'gold',
+        commentaryStyle,
         null,
         tpl.accentColor,
         scale,
@@ -2962,6 +3415,31 @@ export function renderVideoFrame(
         width / 2,
         cy + Math.round(88 * scale)
       );
+    }
+
+    if (showSubCta) {
+      const subText = (
+        settings.youtubeSubscribeText?.trim() || 'SUBSCRIBE FOR MORE CHESS MASTERCLASSES'
+      ).slice(0, 48);
+      const pillW = Math.min(cardW - 36 * scale, Math.round(420 * scale));
+      const pillH = Math.round(30 * scale);
+      const px = (width - pillW) / 2;
+      const py = cy + cardH - pillH - Math.round(14 * scale);
+      const pulse = 0.96 + 0.04 * Math.sin(outroElapsed * 5.2);
+      ctx.save();
+      ctx.translate(width / 2, py + pillH / 2);
+      ctx.scale(pulse, pulse);
+      ctx.translate(-width / 2, -(py + pillH / 2));
+      ctx.fillStyle = '#DC2626';
+      drawRoundedRect(ctx, px, py, pillW, pillH, pillH / 2);
+      ctx.fill();
+      ctx.fillStyle = '#FFFFFF';
+      ctx.direction = hasArabicChars(subText) ? 'rtl' : 'ltr';
+      ctx.font = `800 ${Math.round(11.5 * scale)}px "IBM Plex Sans Arabic", "Outfit", sans-serif`;
+      ctx.textAlign = 'center';
+      ctx.textBaseline = 'middle';
+      ctx.fillText(`▶  ${subText}`, width / 2, py + pillH / 2 + 0.5);
+      ctx.restore();
     }
     ctx.restore();
   }

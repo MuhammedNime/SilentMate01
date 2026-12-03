@@ -75,7 +75,21 @@ function drawPieceVectorCore(
   const theme = PIECE_THEMES[themeId] || PIECE_THEMES.classic_staunton;
   const fill = color === 'w' ? theme.whiteFill : theme.blackFill;
   const stroke = color === 'w' ? theme.whiteStroke : theme.blackStroke;
-  const detailStroke = color === 'w' ? theme.whiteStroke : '#EAECEF';
+  const isOrnate =
+    themeId === 'gold_obsidian' ||
+    themeId === 'cyber_cyan' ||
+    themeId === 'crimson_imperial' ||
+    themeId === 'emerald_jade' ||
+    themeId === 'ruby_amber' ||
+    themeId === 'royal_woodcut';
+  const detailStroke =
+    color === 'w'
+      ? isOrnate
+        ? theme.whiteStroke
+        : theme.whiteStroke
+      : isOrnate
+      ? theme.accentStroke
+      : '#EAECEF';
 
   ctx.save();
   ctx.translate(x, y);
@@ -85,12 +99,12 @@ function drawPieceVectorCore(
   ctx.lineJoin = 'round';
 
   // Subtle drop shadow for depth on board
-  ctx.shadowColor = 'rgba(0, 0, 0, 0.38)';
-  ctx.shadowBlur = 2.5;
+  ctx.shadowColor = themeId === 'cyber_cyan' ? 'rgba(34, 211, 238, 0.35)' : 'rgba(0, 0, 0, 0.38)';
+  ctx.shadowBlur = themeId === 'cyber_cyan' ? 3.5 : 2.5;
   ctx.shadowOffsetY = 1.4;
 
   const isMinimal = themeId === 'minimal_flat';
-  const isNeo = themeId === 'neo_geometric';
+  const isNeo = themeId === 'neo_geometric' || themeId === 'cyber_cyan';
   const lineWidth = isMinimal ? 1.3 : isNeo ? 1.7 : 1.5;
 
   const applyBaseStyle = () => {

@@ -181,26 +181,55 @@ export type BoardThemeId =
   | 'emerald_club'
   | 'midnight_slate'
   | 'marble_ivory'
-  | 'warm_bronze';
+  | 'warm_bronze'
+  | 'royal_amethyst'
+  | 'crimson_velvet'
+  | 'nordic_frost'
+  | 'cyber_neon'
+  | 'rosewood_classic'
+  | 'arctic_steel'
+  | 'desert_dune'
+  | 'sunset_coral'
+  | 'monochrome_ink'
+  | 'tournament_green_pro';
 
 export type PieceThemeId =
   | 'classic_staunton'
   | 'neo_geometric'
   | 'royal_woodcut'
-  | 'minimal_flat';
+  | 'minimal_flat'
+  | 'gold_obsidian'
+  | 'cyber_cyan'
+  | 'ivory_tournament'
+  | 'crimson_imperial'
+  | 'emerald_jade'
+  | 'ruby_amber';
 
 export type BackgroundId =
   | 'obsidian_stage'
   | 'charcoal_radial'
   | 'walnut_gradient'
   | 'midnight_arena'
-  | 'crimson_spotlight';
+  | 'crimson_spotlight'
+  | 'studio_obsidian_img'
+  | 'walnut_arena_img'
+  | 'aurora_arena'
+  | 'royal_velvet'
+  | 'cyber_grid'
+  | 'nordic_ice'
+  | 'sunset_horizon'
+  | 'emerald_vault'
+  | 'carbon_fiber';
 
 export type MusicTrackId =
   | 'cinematic_tension'
   | 'grandmaster_piano'
   | 'electronic_pulse'
   | 'minimal_strings'
+  | 'epic_orchestral'
+  | 'lofi_chill_chess'
+  | 'arabesque_oud_pulse'
+  | 'dark_suspense_bass'
   | 'none';
 
 export type VideoTemplateId =
@@ -213,7 +242,39 @@ export type VideoTemplateId =
   | 'instagram_reels'
   | 'tiktok_chess'
   | 'dramatic_checkmate'
-  | 'chess_highlights';
+  | 'chess_highlights'
+  | 'youtube_storyteller'
+  | 'youtube_arabic_majlis'
+  | 'youtube_puzzle_challenge'
+  | 'youtube_trap_alert'
+  | 'youtube_speedrun_blitz'
+  | 'neon_cyber_arena'
+  | 'classic_newspaper_editorial'
+  | 'gotham_thriller'
+  | 'luxury_championship'
+  | 'square_masterclass';
+
+export type BoardFrameStyle =
+  | 'classic'
+  | 'beveled_gold'
+  | 'neon_glow'
+  | 'minimal_border'
+  | 'double_inlay';
+
+export type SquareTextureStyle = 'flat' | 'wood_grain' | 'marble_vein' | 'subtle_grid';
+
+export type AmbientEffectStyle =
+  | 'none'
+  | 'floating_embers'
+  | 'spotlight_sweep'
+  | 'cinema_scanlines'
+  | 'starfield';
+
+export type IntroCardStyle = 'classic' | 'vs_poster' | 'minimal_card' | 'breaking_news';
+
+export type PieceMotionStyle = 'smooth' | 'snappy' | 'elastic';
+
+export type CaptionBgStyle = 'dark' | 'gold' | 'crimson' | 'emerald' | 'neon' | 'glass';
 
 export type AspectRatio = '16:9' | '9:16' | '1:1';
 export type VideoResolution = '720p' | '1080p';
@@ -299,7 +360,7 @@ export interface VideoSettings {
   autoImpactFx?: boolean;
   showOutroSummary?: boolean;
   channelWatermark?: string;
-  captionBgStyle?: 'dark' | 'gold' | 'crimson';
+  captionBgStyle?: CaptionBgStyle;
   captionPlacement?: 'panel' | 'overlay';
   whiteAvatarUrl?: string;
   blackAvatarUrl?: string;
@@ -337,6 +398,15 @@ export interface VideoSettings {
   ghostReplayEnabled?: boolean;
   showHeartbeatMeter?: boolean;
   showAttackHeatmap?: boolean;
+  // YouTube Originality & Differentiation Pack
+  boardFrameStyle?: BoardFrameStyle;
+  squareTexture?: SquareTextureStyle;
+  ambientEffect?: AmbientEffectStyle;
+  introStyle?: IntroCardStyle;
+  pieceMotionStyle?: PieceMotionStyle;
+  youtubeSubscribePrompt?: boolean;
+  youtubeSubscribeText?: string;
+  showMoveHistoryRibbon?: boolean;
 }
 
 export interface BrandPreset {

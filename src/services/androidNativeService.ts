@@ -309,7 +309,17 @@ export async function synthesizeSpeechClip(
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({ text, lang, voiceName, style }),
       });
-      const data = (await res.json()) as { audioBase64?: string; error?: string };
+      const rawText = await res.text();
+      let data: { audioBase64?: string; error?: string } = {};
+      try {
+        data = JSON.parse(rawText) as { audioBase64?: string; error?: string };
+      } catch {
+        throw new Error(
+          lang === 'ar'
+            ? 'تعذر قراءة استجابة خدمة الصوت من الخادم. تأكد من تشغيل الخادم وإعداد GEMINI_API_KEY.'
+            : 'Voice service returned a non-JSON response. Please verify the server and GEMINI_API_KEY.'
+        );
+      }
       if (!res.ok || !data.audioBase64) {
         throw new Error(data.error || 'Gemini voice synthesis failed');
       }

@@ -59,10 +59,17 @@ export async function generateAiStoryScript(
     }),
   });
 
-  const data = (await res.json()) as {
-    segments?: StoryNarrationSegment[];
-    error?: string;
-  };
+  const rawText = await res.text();
+  let data: { segments?: StoryNarrationSegment[]; error?: string } = {};
+  try {
+    data = JSON.parse(rawText) as { segments?: StoryNarrationSegment[]; error?: string };
+  } catch {
+    throw new Error(
+      lang === 'ar'
+        ? 'الخادم لم يُرجع استجابة صالحة من الذكاء الاصطناعي. تأكد من تشغيل الخادم وإعداد GEMINI_API_KEY.'
+        : 'Server returned a non-JSON response. Please ensure the server is running and GEMINI_API_KEY is configured.'
+    );
+  }
   if (!res.ok || !Array.isArray(data.segments) || data.segments.length === 0) {
     throw new Error(data.error || 'AI story analysis failed.');
   }
