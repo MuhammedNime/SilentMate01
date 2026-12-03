@@ -1,0 +1,393 @@
+export type Language = 'en' | 'ar';
+
+export type NavSection =
+  | 'dashboard'
+  | 'studio'
+  | 'analyze'
+  | 'import'
+  | 'templates'
+  | 'videos'
+  | 'games'
+  | 'tools'
+  | 'settings';
+
+export type MoveClassification =
+  | 'brilliant'
+  | 'great'
+  | 'best'
+  | 'excellent'
+  | 'good'
+  | 'book'
+  | 'inaccuracy'
+  | 'mistake'
+  | 'blunder'
+  | 'missed_win'
+  | 'forced'
+  | 'only_move'
+  | 'strong_tactical';
+
+export type ArrowColor = 'green' | 'red' | 'yellow' | 'blue' | 'cyan' | 'orange';
+
+export interface BoardArrow {
+  from: string;
+  to: string;
+  color: ArrowColor;
+  label?: string;
+  dashed?: boolean;
+}
+
+export interface ArrowDisplayOptions {
+  showBestMove: boolean;
+  showPlayedThreat: boolean;
+  showAlternatives: boolean;
+  showContinuation: boolean;
+  showSequenceNumbers: boolean;
+}
+
+export interface MoveAnalysisDetail {
+  evalBeforeCp?: number;
+  evalBeforeMate?: number;
+  evalAfterCp?: number;
+  evalAfterMate?: number;
+  winProbBefore: number;
+  winProbAfter: number;
+  winProbLoss: number;
+  depth: number;
+  bestMoveSan: string;
+  bestMoveUci: string;
+  bestContinuationSan: string[];
+  bestContinuationUci: string[];
+  opponentReplySan: string[];
+  opponentReplyUci: string[];
+  alternativeMoveSan?: string;
+  alternativeMoveUci?: string;
+  alternativeContinuationSan?: string[];
+  alternativeContinuationUci?: string[];
+  isSacrifice: boolean;
+  isCriticalMoment: boolean;
+  tacticalTag?: string;
+  explanationEn: string;
+  explanationAr: string;
+  tacticalIdeaEn: string;
+  tacticalIdeaAr: string;
+}
+
+export interface GameMove {
+  ply: number;
+  moveNumber: number;
+  color: 'w' | 'b';
+  san: string;
+  uci: string;
+  from: string;
+  to: string;
+  piece: 'p' | 'n' | 'b' | 'r' | 'q' | 'k';
+  captured?: 'p' | 'n' | 'b' | 'r' | 'q';
+  promotion?: 'q' | 'r' | 'b' | 'n';
+  flags: string;
+  beforeFen: string;
+  afterFen: string;
+  isCheck: boolean;
+  isCheckmate: boolean;
+  isStalemate: boolean;
+  isDraw: boolean;
+  isCastleKingside: boolean;
+  isCastleQueenside: boolean;
+  isEnPassant: boolean;
+  evalCp?: number;
+  evalMate?: number;
+  bestMoveSan?: string;
+  bestMoveUci?: string;
+  pvSan?: string[];
+  cpLoss?: number;
+  classification?: MoveClassification;
+  analysis?: MoveAnalysisDetail;
+  clockText?: string;
+}
+
+export interface GameHeaders {
+  Event: string;
+  Site: string;
+  Date: string;
+  Round: string;
+  White: string;
+  Black: string;
+  WhiteElo: string;
+  BlackElo: string;
+  Result: string;
+  ECO?: string;
+  Opening?: string;
+  FEN?: string;
+}
+
+export interface ParsedGame {
+  id: string;
+  title: string;
+  headers: GameHeaders;
+  initialFen: string;
+  moves: GameMove[];
+  pgn: string;
+  openingName: string;
+  eco: string;
+  totalPlies: number;
+  result: string;
+}
+
+export interface EngineLine {
+  multipv: number;
+  depth: number;
+  cp?: number;
+  mate?: number;
+  nps: number;
+  nodes: number;
+  pvUci: string[];
+  pvSan: string[];
+  bestMoveUci: string;
+  bestMoveSan: string;
+}
+
+export interface SideAccuracyCounts {
+  accuracy: number;
+  brilliant: number;
+  great: number;
+  best: number;
+  excellent: number;
+  good: number;
+  book: number;
+  inaccuracy: number;
+  mistake: number;
+  blunder: number;
+  missed_win: number;
+  forced: number;
+  only_move: number;
+  strong_tactical: number;
+}
+
+export interface GameAnalysisSummary {
+  white: SideAccuracyCounts;
+  black: SideAccuracyCounts;
+  bestMoveOfGame?: GameMove;
+  biggestMistake?: GameMove;
+  mostCriticalMoment?: GameMove;
+  openingName: string;
+  eco: string;
+  result: string;
+  summaryEn: string;
+  summaryAr: string;
+}
+
+export type BoardThemeId =
+  | 'obsidian_gold'
+  | 'tournament_walnut'
+  | 'emerald_club'
+  | 'midnight_slate'
+  | 'marble_ivory'
+  | 'warm_bronze';
+
+export type PieceThemeId =
+  | 'classic_staunton'
+  | 'neo_geometric'
+  | 'royal_woodcut'
+  | 'minimal_flat';
+
+export type BackgroundId =
+  | 'obsidian_stage'
+  | 'charcoal_radial'
+  | 'walnut_gradient'
+  | 'midnight_arena'
+  | 'crimson_spotlight';
+
+export type MusicTrackId =
+  | 'cinematic_tension'
+  | 'grandmaster_piano'
+  | 'electronic_pulse'
+  | 'minimal_strings'
+  | 'none';
+
+export type VideoTemplateId =
+  | 'cinematic_chess'
+  | 'professional_tournament'
+  | 'grandmaster_analysis'
+  | 'minimal_chess'
+  | 'youtube_chess'
+  | 'youtube_shorts'
+  | 'instagram_reels'
+  | 'tiktok_chess'
+  | 'dramatic_checkmate'
+  | 'chess_highlights';
+
+export type AspectRatio = '16:9' | '9:16' | '1:1';
+export type VideoResolution = '720p' | '1080p';
+export type EncoderPreference = 'auto' | 'webcodecs' | 'ffmpeg';
+export type GeminiVoiceId = 'Fenrir' | 'Charon' | 'Kore' | 'Puck' | 'Zephyr';
+export type CommentaryStyleMode = 'shorts' | 'deep';
+
+export interface StoryNarrationSegment {
+  id: string;
+  phase: 'intro' | 'opening' | 'middlegame' | 'tactic' | 'endgame' | 'outro';
+  title: string;
+  startPly: number;
+  endPly: number;
+  text: string;
+  highlightSq?: string;
+  zoomScale?: number;
+  badge?: MoveClassification;
+  audioBase64?: string;
+  audioDurationSec?: number;
+}
+
+export interface VideoSquareHighlight {
+  square: string;
+  color: 'red' | 'green' | 'gold' | 'blue' | 'cyan';
+}
+
+export interface VideoMoveAnnotation {
+  badge?: MoveClassification | 'none';
+  caption?: string;
+  captionPosition?: 'top' | 'bottom';
+  zoomScale?: number;
+  zoomTarget?: string;
+  spotlight?: boolean;
+  pauseSec?: number;
+  impactFx?: boolean;
+  arrows?: BoardArrow[];
+  highlights?: VideoSquareHighlight[];
+}
+
+export interface PlaylistGameItem {
+  id: string;
+  title: string;
+  game: ParsedGame;
+  moveAnnotations?: Record<number, VideoMoveAnnotation>;
+  clipStartPly?: number;
+  clipEndPly?: number;
+  chapterNote?: string;
+}
+
+export interface VideoSettings {
+  templateId: VideoTemplateId;
+  videoTitle: string;
+  whiteName: string;
+  blackName: string;
+  whiteRating: string;
+  blackRating: string;
+  tournamentName: string;
+  boardTheme: BoardThemeId;
+  pieceTheme: PieceThemeId;
+  backgroundId: BackgroundId;
+  customBgDataUrl?: string;
+  musicEnabled?: boolean;
+  musicTrack: MusicTrackId;
+  musicVolume: number;
+  customMusicDataUrl?: string;
+  customMusicName?: string;
+  soundEffects: boolean;
+  sfxVolume: number;
+  animationSpeed: number;
+  moveDurationSec: number;
+  introDurationSec: number;
+  outroDurationSec: number;
+  resolution: VideoResolution;
+  aspectRatio: AspectRatio;
+  fps: 30 | 60;
+  showCoordinates: boolean;
+  showEvalBar: boolean;
+  showMoveBanner: boolean;
+  boardFlipped: boolean;
+  showBoardBadges?: boolean;
+  autoEngineArrows?: boolean;
+  autoCameraZoom?: boolean;
+  autoImpactFx?: boolean;
+  showOutroSummary?: boolean;
+  channelWatermark?: string;
+  captionBgStyle?: 'dark' | 'gold' | 'crimson';
+  captionPlacement?: 'panel' | 'overlay';
+  whiteAvatarUrl?: string;
+  blackAvatarUrl?: string;
+  logoDataUrl?: string;
+  logoMode?: 'floating' | 'top_right' | 'top_left' | 'bottom_right' | 'off';
+  logoOpacity?: number;
+  logoSize?: number;
+  logoDriftSpeed?: number;
+  showCapturedMaterial?: boolean;
+  showClocks?: boolean;
+  showOpeningToast?: boolean;
+  clipStartPly?: number;
+  clipEndPly?: number;
+  puzzleMode?: boolean;
+  puzzlePly?: number;
+  puzzleCountdownSec?: number;
+  puzzlePrompt?: string;
+  voiceoverEnabled?: boolean;
+  voiceoverVoice?: GeminiVoiceId;
+  voiceoverClips?: Record<number, string>;
+  commentaryStyleMode?: CommentaryStyleMode;
+  storySegments?: StoryNarrationSegment[];
+  exportQuality?: 'fast' | 'standard' | 'high';
+  cleanFocusMode?: boolean;
+  moveAnnotations?: Record<number, VideoMoveAnnotation>;
+  // Multi-Game Video Compilation
+  playlist?: PlaylistGameItem[];
+  chapterDurationSec?: number;
+  // Viral Video Production Suite
+  viralHookEnabled?: boolean;
+  viralHookText?: string;
+  viralHookDurationSec?: number;
+  guessTheEloMode?: boolean;
+  guessTheEloChoices?: string;
+  ghostReplayEnabled?: boolean;
+  showHeartbeatMeter?: boolean;
+  showAttackHeatmap?: boolean;
+}
+
+export interface BrandPreset {
+  id: string;
+  name: string;
+  createdAt: number;
+  settings: Partial<VideoSettings>;
+}
+
+export interface VideoProject {
+  id: string;
+  name: string;
+  createdAt: number;
+  updatedAt: number;
+  game: ParsedGame;
+  settings: VideoSettings;
+  durationSec: number;
+  fileSizeBytes?: number;
+  encoderUsed?: 'webcodecs' | 'ffmpeg';
+  thumbnailDataUrl?: string;
+  mp4Blob?: Blob;
+}
+
+export interface SavedGame {
+  id: string;
+  title: string;
+  createdAt: number;
+  updatedAt: number;
+  game: ParsedGame;
+  tags: string[];
+}
+
+export interface AppSettings {
+  language: Language;
+  defaultResolution: VideoResolution;
+  defaultAspectRatio: AspectRatio;
+  defaultBoardTheme: BoardThemeId;
+  defaultPieceTheme: PieceThemeId;
+  stockfishDepth: number;
+  stockfishMultiPv: number;
+  encoderPreference: EncoderPreference;
+  hapticsEnabled?: boolean;
+}
+
+export interface RenderProgress {
+  stage: 'idle' | 'preparing' | 'audio' | 'frames' | 'encoding' | 'saving' | 'done' | 'error';
+  percent: number;
+  currentFrame: number;
+  totalFrames: number;
+  elapsedSec: number;
+  etaSec: number;
+  encoder: 'webcodecs' | 'ffmpeg';
+  message: string;
+}

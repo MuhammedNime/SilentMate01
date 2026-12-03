@@ -1,0 +1,3219 @@
+import { Chess } from 'chess.js';
+import { BACKGROUNDS, BOARD_THEMES, VIDEO_TEMPLATES } from '../data/themesAndTemplates';
+import type {
+  ArrowColor,
+  BoardArrow,
+  GameMove,
+  MoveClassification,
+  ParsedGame,
+  StoryNarrationSegment,
+  VideoMoveAnnotation,
+  VideoSettings,
+} from '../types/chess';
+import { computeCapturedAndMaterial, evalToWhitePercent, formatEval, type MaterialSymbol } from './chessService';
+import { computeGameAnalysisSummary } from './moveExplanationService';
+import { drawChessPieceOnCanvas, type PieceColor, type PieceType } from './pieceRenderer';
+import { findLocalPlayerPortrait } from './playerPortraitService';
+
+export interface LoadedVideoAssets {
+  bgImage: HTMLImageElement | null;
+  logoImage: HTMLImageElement | null;
+  whiteAvatar: HTMLImageElement | null;
+  blackAvatar: HTMLImageElement | null;
+}
+
+export interface ChapterTimelineInfo {
+  chapterIndex: number;
+  id: string;
+  title: string;
+  chapterNote?: string;
+  game: ParsedGame;
+  annotations: Record<number, VideoMoveAnnotation>;
+  clipStartIdx: number;
+  clipEndIdx: number;
+  initialBoardFen: string;
+  startSec: number;
+  endSec: number;
+  whiteScoreBefore: number;
+  blackScoreBefore: number;
+  whiteScoreAfter: number;
+  blackScoreAfter: number;
+}
+
+export interface ChapterTransitionSlot {
+  chapterIndex: number;
+  totalChapters: number;
+  startSec: number;
+  endSec: number;
+  title: string;
+  chapterNote?: string;
+  game: ParsedGame;
+  whiteScoreBefore: number;
+  blackScoreBefore: number;
+}
+
+export interface MoveTimingSlot {
+  chapterIndex: number;
+  plyIndex: number;
+  ply: number;
+  startSec: number;
+  moveBeginSec: number;
+  glideEndSec: number;
+  ghostStartSec?: number;
+  ghostEndSec?: number;
+  endSec: number;
+  extraPauseSec: number;
+  puzzleFreezeSec: number;
+}
+
+export interface StoryTimelineAnchor {
+  segmentId: string;
+  phase: StoryNarrationSegment['phase'];
+  title: string;
+  text: string;
+  startPly: number;
+  endPly: number;
+  startSec: number;
+  endSec: number;
+  audioBase64?: string;
+  audioDurationSec?: number;
+}
+
+export interface TimelineInfo {
+  hookEnd: number;
+  introEnd: number;
+  movesEnd: number;
+  totalDuration: number;
+  effectiveMoveDuration: number;
+  clipStartIdx: number;
+  clipEndIdx: number;
+  initialBoardFen: string;
+  chapters: ChapterTimelineInfo[];
+  chapterTransitions: ChapterTransitionSlot[];
+  moveSlots: MoveTimingSlot[];
+  storyAnchors: StoryTimelineAnchor[];
+  finalWhiteScore: number;
+  finalBlackScore: number;
+}
+
+function scoreFromResult(result?: string): { w: number; b: number } {
+  if (result === '1-0') return { w: 1, b: 0 };
+  if (result === '0-1') return { w: 0, b: 1 };
+  if (result === '1/2-1/2') return { w: 0.5, b: 0.5 };
+  return { w: 0, b: 0 };
+}
+
+let _cachedTlGame: ParsedGame | null = null;
+let _cachedTlSettings: VideoSettings | null = null;
+let _cachedTlMoveCount = -1;
+let _cachedTlResult: TimelineInfo | null = null;
+
+export function computeTimeline(game: ParsedGame, settings: VideoSettings): TimelineInfo {
+  if (
+    _cachedTlResult &&
+    _cachedTlGame === game &&
+    _cachedTlSettings === settings &&
+    _cachedTlMoveCount === game.moves.length
+  ) {
+    return _cachedTlResult;
+  }
+  const effectiveMoveDuration = Math.max(
+    0.28,
+    settings.moveDurationSec / Math.max(0.5, settings.animationSpeed)
+  );
+  const glideFraction = Math.min(0.68, Math.max(0.32, 0.46 / Math.max(0.5, settings.animationSpeed)));
+  const glideDuration = Math.max(0.08, effectiveMoveDuration * glideFraction);
+
+  const hookEnd = settings.viralHookEnabled
+    ? Math.max(0.8, Math.min(3.0, settings.viralHookDurationSec ?? 1.8))
+    : 0;
+
+  const storySegments = Array.isArray(settings.storySegments) ? settings.storySegments : [];
+  const introSeg = storySegments.find((s) => s.phase === 'intro' || s.startPly === 0);
+  const outroSeg = storySegments.find((s) => s.phase === 'outro');
+  const moveStorySegs = storySegments.filter(
+    (s) => s.phase !== 'intro' && s.phase !== 'outro' && s.startPly >= 1 && s.endPly >= s.startPly
+  );
+
+  const baseIntroDur = Math.max(0, settings.introDurationSec);
+  const effectiveIntroDur =
+    settings.voiceoverEnabled && introSeg?.audioDurationSec
+      ? Math.max(baseIntroDur, introSeg.audioDurationSec + 0.35)
+      : introSeg && baseIntroDur <= 0 && introSeg.text.trim()
+      ? 2.2
+      : baseIntroDur;
+  const introEnd = hookEnd + effectiveIntroDur;
+  const chapterCardDur = Math.max(0.8, Math.min(5.0, settings.chapterDurationSec ?? 2.2));
+
+  const sourceItems =
+    settings.playlist && settings.playlist.length > 0
+      ? settings.playlist
+      : [
+          {
+            id: game.id,
+            title: game.title,
+            game,
+            moveAnnotations: settings.moveAnnotations,
+            clipStartPly: settings.clipStartPly,
+            clipEndPly: settings.clipEndPly,
+          },
+        ];
+
+  const moveSlots: MoveTimingSlot[] = [];
+  const chapters: ChapterTimelineInfo[] = [];
+  const chapterTransitions: ChapterTransitionSlot[] = [];
+  const storyAnchors: StoryTimelineAnchor[] = [];
+
+  if (introSeg && effectiveIntroDur > 0.05) {
+    storyAnchors.push({
+      segmentId: introSeg.id,
+      phase: introSeg.phase,
+      title: introSeg.title,
+      text: introSeg.text,
+      startPly: introSeg.startPly,
+      endPly: introSeg.endPly,
+      startSec: hookEnd,
+      endSec: introEnd,
+      audioBase64: introSeg.audioBase64,
+      audioDurationSec: introSeg.audioDurationSec,
+    });
+  }
+
+  let cursor = introEnd;
+  let cumWhite = 0;
+  let cumBlack = 0;
+
+  for (let c = 0; c < sourceItems.length; c++) {
+    const item = sourceItems[c];
+    const chGame = item.game;
+    const chMoves = chGame.moves;
+    const chTotal = chMoves.length;
+    const chAnnotations =
+      item.moveAnnotations && Object.keys(item.moveAnnotations).length > 0
+        ? item.moveAnnotations
+        : c === 0 && (!settings.playlist || settings.playlist.length <= 1)
+        ? settings.moveAnnotations || {}
+        : {};
+
+    const startPlyParam =
+      item.clipStartPly ??
+      (c === 0 && (!settings.playlist || settings.playlist.length <= 1) ? settings.clipStartPly : 1) ??
+      1;
+    const endPlyParam =
+      item.clipEndPly ??
+      (c === 0 && (!settings.playlist || settings.playlist.length <= 1) ? settings.clipEndPly : chTotal) ??
+      chTotal;
+
+    const chStartIdx = chTotal > 0 ? Math.max(0, Math.min(chTotal - 1, startPlyParam - 1)) : 0;
+    const chEndIdx =
+      chTotal > 0 ? Math.max(chStartIdx, Math.min(chTotal - 1, endPlyParam - 1)) : -1;
+    const chInitFen =
+      chTotal > 0 && chMoves[chStartIdx] ? chMoves[chStartIdx].beforeFen : chGame.initialFen;
+
+    if (c > 0 && chapterCardDur > 0) {
+      chapterTransitions.push({
+        chapterIndex: c,
+        totalChapters: sourceItems.length,
+        startSec: cursor,
+        endSec: cursor + chapterCardDur,
+        title: item.title || chGame.title,
+        chapterNote: item.chapterNote,
+        game: chGame,
+        whiteScoreBefore: cumWhite,
+        blackScoreBefore: cumBlack,
+      });
+      cursor += chapterCardDur;
+    }
+
+    const chapterStartSec = cursor;
+    const puzzleTargetPly =
+      c === 0 && settings.puzzleMode
+        ? settings.puzzlePly ?? (chEndIdx >= chStartIdx ? chMoves[chEndIdx]?.ply : undefined)
+        : undefined;
+
+    interface DraftMove {
+      plyIndex: number;
+      move: (typeof chMoves)[number];
+      extraPauseSec: number;
+      puzzleFreezeSec: number;
+      ghostDurationSec: number;
+    }
+
+    const drafts: DraftMove[] = [];
+    for (let i = chStartIdx; i <= chEndIdx; i++) {
+      const move = chMoves[i];
+      if (!move) continue;
+      const ann = chAnnotations[move.ply];
+      let extraPauseSec = 0;
+
+      if (ann?.pauseSec !== undefined) {
+        extraPauseSec = Math.max(0, Math.min(4.5, ann.pauseSec));
+      } else if (settings.autoCameraZoom) {
+        if (move.isCheckmate) extraPauseSec = 0.85;
+        else if (move.classification === 'brilliant' || move.classification === 'blunder') {
+          extraPauseSec = 0.55;
+        }
+      }
+
+      const coveredByStoryAudio =
+        c === 0 &&
+        moveStorySegs.some(
+          (s) => Boolean(s.audioBase64) && move.ply >= s.startPly && move.ply <= s.endPly
+        );
+      if (c === 0 && settings.voiceoverEnabled && !coveredByStoryAudio && settings.voiceoverClips?.[move.ply]) {
+        extraPauseSec = Math.max(extraPauseSec, 1.8);
+      }
+
+      const puzzleFreezeSec =
+        c === 0 && settings.puzzleMode && puzzleTargetPly === move.ply
+          ? Math.max(1, Math.min(8, settings.puzzleCountdownSec ?? 3))
+          : 0;
+
+      const canShowGhost =
+        Boolean(settings.ghostReplayEnabled) &&
+        (move.classification === 'blunder' ||
+          move.classification === 'missed_win' ||
+          move.classification === 'mistake') &&
+        Boolean(move.analysis?.bestMoveUci && move.analysis.bestMoveUci.length >= 4) &&
+        move.analysis?.bestMoveUci !== move.uci;
+
+      const ghostDurationSec = canShowGhost ? 1.65 : 0;
+
+      drafts.push({
+        plyIndex: i,
+        move,
+        extraPauseSec,
+        puzzleFreezeSec,
+        ghostDurationSec,
+      });
+    }
+
+    // Lock exact story segment audio durations onto matching chapter-0 moves so audio & board stay synchronized
+    if (c === 0 && drafts.length > 0 && moveStorySegs.length > 0) {
+      for (const seg of moveStorySegs) {
+        if (!settings.voiceoverEnabled || !seg.audioDurationSec || seg.audioDurationSec <= 0) continue;
+        const matching = drafts.filter(
+          (d) => d.move.ply >= seg.startPly && d.move.ply <= seg.endPly
+        );
+        if (matching.length === 0) continue;
+
+        let activeSpanSec = 0;
+        for (let k = 0; k < matching.length; k++) {
+          const dm = matching[k];
+          const bodySpan =
+            dm.ghostDurationSec > 0
+              ? effectiveMoveDuration + 0.12 + dm.ghostDurationSec
+              : effectiveMoveDuration;
+          // Exclude initial puzzle freeze on first move so narration begins as move begins
+          const freeze = k === 0 ? 0 : dm.puzzleFreezeSec;
+          activeSpanSec += freeze + bodySpan + dm.extraPauseSec;
+        }
+        const neededSpanSec = seg.audioDurationSec + 0.34;
+        if (neededSpanSec > activeSpanSec) {
+          const perMoveAdd = (neededSpanSec - activeSpanSec) / matching.length;
+          for (const dm of matching) {
+            dm.extraPauseSec += perMoveAdd;
+          }
+        }
+      }
+    }
+
+    const chapterSlotsStartIdx = moveSlots.length;
+    for (const dm of drafts) {
+      const startSec = cursor;
+      const moveBeginSec = startSec + dm.puzzleFreezeSec;
+      const glideEndSec = moveBeginSec + glideDuration;
+      const landDoneSec = moveBeginSec + effectiveMoveDuration;
+      const ghostStartSec = dm.ghostDurationSec > 0 ? landDoneSec + 0.12 : undefined;
+      const ghostEndSec =
+        ghostStartSec !== undefined ? ghostStartSec + dm.ghostDurationSec : undefined;
+      const endSec = (ghostEndSec ?? landDoneSec) + dm.extraPauseSec;
+
+      moveSlots.push({
+        chapterIndex: c,
+        plyIndex: dm.plyIndex,
+        ply: dm.move.ply,
+        startSec,
+        moveBeginSec,
+        glideEndSec,
+        ghostStartSec,
+        ghostEndSec,
+        endSec,
+        extraPauseSec: dm.extraPauseSec,
+        puzzleFreezeSec: dm.puzzleFreezeSec,
+      });
+      cursor = endSec;
+    }
+
+    if (c === 0 && moveStorySegs.length > 0) {
+      const ch0Slots = moveSlots.slice(chapterSlotsStartIdx);
+      for (const seg of moveStorySegs) {
+        const segSlots = ch0Slots.filter((sl) => sl.ply >= seg.startPly && sl.ply <= seg.endPly);
+        if (segSlots.length === 0) continue;
+        const firstSlot = segSlots[0];
+        const lastSlot = segSlots[segSlots.length - 1];
+        storyAnchors.push({
+          segmentId: seg.id,
+          phase: seg.phase,
+          title: seg.title,
+          text: seg.text,
+          startPly: seg.startPly,
+          endPly: seg.endPly,
+          startSec: firstSlot.moveBeginSec,
+          endSec: lastSlot.endSec,
+          audioBase64: seg.audioBase64,
+          audioDurationSec: seg.audioDurationSec,
+        });
+      }
+    }
+
+    const resPts = scoreFromResult(chGame.result);
+    const whiteScoreAfter = cumWhite + resPts.w;
+    const blackScoreAfter = cumBlack + resPts.b;
+
+    chapters.push({
+      chapterIndex: c,
+      id: item.id,
+      title: item.title || chGame.title,
+      chapterNote: item.chapterNote,
+      game: chGame,
+      annotations: chAnnotations,
+      clipStartIdx: chStartIdx,
+      clipEndIdx: chEndIdx,
+      initialBoardFen: chInitFen,
+      startSec: chapterStartSec,
+      endSec: cursor,
+      whiteScoreBefore: cumWhite,
+      blackScoreBefore: cumBlack,
+      whiteScoreAfter,
+      blackScoreAfter,
+    });
+
+    cumWhite = whiteScoreAfter;
+    cumBlack = blackScoreAfter;
+  }
+
+  const firstCh = chapters[0];
+  const movesEnd = cursor;
+  const baseOutroDur = Math.max(0, settings.outroDurationSec);
+  const effectiveOutroDur =
+    settings.voiceoverEnabled && outroSeg?.audioDurationSec
+      ? Math.max(baseOutroDur, outroSeg.audioDurationSec + 0.42)
+      : outroSeg && baseOutroDur <= 0 && outroSeg.text.trim()
+      ? 2.8
+      : baseOutroDur;
+  const totalDuration = Math.max(1.5, movesEnd + effectiveOutroDur);
+
+  if (outroSeg && effectiveOutroDur > 0.05) {
+    storyAnchors.push({
+      segmentId: outroSeg.id,
+      phase: outroSeg.phase,
+      title: outroSeg.title,
+      text: outroSeg.text,
+      startPly: outroSeg.startPly,
+      endPly: outroSeg.endPly,
+      startSec: movesEnd,
+      endSec: totalDuration,
+      audioBase64: outroSeg.audioBase64,
+      audioDurationSec: outroSeg.audioDurationSec,
+    });
+  }
+
+  const result: TimelineInfo = {
+    hookEnd,
+    introEnd,
+    movesEnd,
+    totalDuration,
+    effectiveMoveDuration,
+    clipStartIdx: firstCh?.clipStartIdx ?? 0,
+    clipEndIdx: firstCh?.clipEndIdx ?? -1,
+    initialBoardFen: firstCh?.initialBoardFen ?? game.initialFen,
+    chapters,
+    chapterTransitions,
+    moveSlots,
+    storyAnchors,
+    finalWhiteScore: cumWhite,
+    finalBlackScore: cumBlack,
+  };
+  _cachedTlGame = game;
+  _cachedTlSettings = settings;
+  _cachedTlMoveCount = game.moves.length;
+  _cachedTlResult = result;
+  return result;
+}
+
+function easeInOutCubic(t: number): number {
+  const clamped = Math.max(0, Math.min(1, t));
+  return clamped < 0.5 ? 4 * clamped * clamped * clamped : 1 - Math.pow(-2 * clamped + 2, 3) / 2;
+}
+
+function squareToGrid(sq: string, flipped: boolean): { col: number; row: number } {
+  const file = sq.charCodeAt(0) - 97;
+  const rank = 8 - parseInt(sq[1], 10);
+  if (!flipped) return { col: file, row: rank };
+  return { col: 7 - file, row: 7 - rank };
+}
+
+function drawRoundedRect(
+  ctx: CanvasRenderingContext2D,
+  x: number,
+  y: number,
+  w: number,
+  h: number,
+  r: number
+) {
+  const radius = Math.min(r, w / 2, h / 2);
+  ctx.beginPath();
+  ctx.moveTo(x + radius, y);
+  ctx.arcTo(x + w, y, x + w, y + h, radius);
+  ctx.arcTo(x + w, y + h, x, y + h, radius);
+  ctx.arcTo(x, y + h, x, y, radius);
+  ctx.arcTo(x, y, x + w, y, radius);
+  ctx.closePath();
+}
+
+const FEN_PIECES_CACHE = new Map<string, Map<string, { type: PieceType; color: PieceColor }>>();
+
+function fenToPiecesMap(fen: string): Map<string, { type: PieceType; color: PieceColor }> {
+  const cached = FEN_PIECES_CACHE.get(fen);
+  if (cached) return cached;
+  const map = new Map<string, { type: PieceType; color: PieceColor }>();
+  const placement = (fen || '').split(' ')[0];
+  const ranks = placement.split('/');
+  if (ranks.length === 8) {
+    for (let r = 0; r < 8; r++) {
+      let c = 0;
+      for (const ch of ranks[r]) {
+        const digit = ch.charCodeAt(0) - 48;
+        if (digit >= 1 && digit <= 8) {
+          c += digit;
+        } else {
+          const low = ch.toLowerCase();
+          if (low === 'p' || low === 'n' || low === 'b' || low === 'r' || low === 'q' || low === 'k') {
+            const sq = `${String.fromCharCode(97 + c)}${8 - r}`;
+            map.set(sq, { type: low, color: ch === low ? 'b' : 'w' });
+          }
+          c++;
+        }
+      }
+    }
+  } else {
+    const chess = new Chess(fen);
+    const board = chess.board();
+    for (let r = 0; r < 8; r++) {
+      for (let c = 0; c < 8; c++) {
+        const cell = board[r][c];
+        if (cell) {
+          const sq = `${String.fromCharCode(97 + c)}${8 - r}`;
+          map.set(sq, { type: cell.type, color: cell.color });
+        }
+      }
+    }
+  }
+  if (FEN_PIECES_CACHE.size > 180) FEN_PIECES_CACHE.clear();
+  FEN_PIECES_CACHE.set(fen, map);
+  return map;
+}
+
+const imageCache = new Map<string, HTMLImageElement>();
+
+function loadImageCached(src?: string): Promise<HTMLImageElement | null> {
+  if (!src) return Promise.resolve(null);
+  if (imageCache.has(src)) {
+    return Promise.resolve(imageCache.get(src)!);
+  }
+  return new Promise((resolve) => {
+    const img = new Image();
+    img.crossOrigin = 'anonymous';
+    img.onload = () => {
+      imageCache.set(src, img);
+      resolve(img);
+    };
+    img.onerror = () => resolve(null);
+    img.src = src;
+  });
+}
+
+function normalizeLogoUrl(src?: string): string | undefined {
+  if (!src) return src;
+  if (src.includes('silentmate_logo_1796292746838.jpg')) {
+    return '/src/assets/images/silentmate_logo_transparent.png';
+  }
+  return src;
+}
+
+const LOGO_TRANSPARENT_CACHE = new WeakMap<HTMLImageElement, HTMLCanvasElement | HTMLImageElement>();
+
+export function prepareTransparentLogoSource(
+  img: HTMLImageElement
+): HTMLCanvasElement | HTMLImageElement {
+  const cached = LOGO_TRANSPARENT_CACHE.get(img);
+  if (cached) return cached;
+  if (typeof document === 'undefined' || !img.width || !img.height) {
+    return img;
+  }
+
+  try {
+    const w = img.width;
+    const h = img.height;
+    const canvas = document.createElement('canvas');
+    canvas.width = w;
+    canvas.height = h;
+    const octx = canvas.getContext('2d', { willReadFrequently: true });
+    if (!octx) return img;
+    octx.drawImage(img, 0, 0);
+
+    const imgData = octx.getImageData(0, 0, w, h);
+    const data = imgData.data;
+
+    const corners = [
+      0,
+      (w - 1) * 4,
+      (h - 1) * w * 4,
+      ((h - 1) * w + (w - 1)) * 4,
+    ];
+
+    // If logo already contains transparent corners, keep original untouched
+    for (const idx of corners) {
+      if (data[idx + 3] < 235) {
+        LOGO_TRANSPARENT_CACHE.set(img, img);
+        return img;
+      }
+    }
+
+    // Detect uniform dark or light solid background from all 4 corners
+    let minR = 255, minG = 255, minB = 255;
+    let maxR = 0, maxG = 0, maxB = 0;
+    let sumR = 0, sumG = 0, sumB = 0;
+    for (const idx of corners) {
+      const r = data[idx];
+      const g = data[idx + 1];
+      const b = data[idx + 2];
+      minR = Math.min(minR, r);
+      minG = Math.min(minG, g);
+      minB = Math.min(minB, b);
+      maxR = Math.max(maxR, r);
+      maxG = Math.max(maxG, g);
+      maxB = Math.max(maxB, b);
+      sumR += r;
+      sumG += g;
+      sumB += b;
+    }
+
+    const spread = Math.max(maxR - minR, maxG - minG, maxB - minB);
+    const avgR = sumR / 4;
+    const avgG = sumG / 4;
+    const avgB = sumB / 4;
+    const isDarkBg = Math.max(avgR, avgG, avgB) <= 72;
+    const isLightBg = Math.min(avgR, avgG, avgB) >= 210;
+
+    if (spread > 44 || (!isDarkBg && !isLightBg)) {
+      LOGO_TRANSPARENT_CACHE.set(img, img);
+      return img;
+    }
+
+    let minX = w, minY = h, maxX = -1, maxY = -1;
+    for (let y = 0; y < h; y++) {
+      for (let x = 0; x < w; x++) {
+        const i = (y * w + x) * 4;
+        const dr = data[i] - avgR;
+        const dg = data[i + 1] - avgG;
+        const db = data[i + 2] - avgB;
+        const dist = Math.hypot(dr, dg, db);
+        let alpha = data[i + 3];
+        if (dist < 26) {
+          alpha = 0;
+        } else if (dist < 66) {
+          alpha = Math.round(alpha * ((dist - 26) / 40));
+        }
+        data[i + 3] = alpha;
+        if (alpha > 10) {
+          if (x < minX) minX = x;
+          if (y < minY) minY = y;
+          if (x > maxX) maxX = x;
+          if (y > maxY) maxY = y;
+        }
+      }
+    }
+
+    if (maxX <= minX || maxY <= minY) {
+      LOGO_TRANSPARENT_CACHE.set(img, img);
+      return img;
+    }
+
+    octx.putImageData(imgData, 0, 0);
+    const pad = 4;
+    const cx = Math.max(0, minX - pad);
+    const cy = Math.max(0, minY - pad);
+    const cw = Math.min(w - cx, maxX - minX + 1 + pad * 2);
+    const ch = Math.min(h - cy, maxY - minY + 1 + pad * 2);
+
+    const trimmed = document.createElement('canvas');
+    trimmed.width = cw;
+    trimmed.height = ch;
+    const tctx = trimmed.getContext('2d');
+    if (tctx) {
+      tctx.drawImage(canvas, cx, cy, cw, ch, 0, 0, cw, ch);
+      LOGO_TRANSPARENT_CACHE.set(img, trimmed);
+      return trimmed;
+    }
+    LOGO_TRANSPARENT_CACHE.set(img, canvas);
+    return canvas;
+  } catch {
+    LOGO_TRANSPARENT_CACHE.set(img, img);
+    return img;
+  }
+}
+
+export async function preloadVideoAssets(settings: VideoSettings): Promise<LoadedVideoAssets> {
+  const bg = BACKGROUNDS[settings.backgroundId];
+  const bgUrl = settings.customBgDataUrl || bg?.imageUrl;
+  const whiteUrl =
+    settings.whiteAvatarUrl || findLocalPlayerPortrait(settings.whiteName)?.imageUrl;
+  const blackUrl =
+    settings.blackAvatarUrl || findLocalPlayerPortrait(settings.blackName)?.imageUrl;
+
+  const extraUrls = new Set<string>();
+  if (settings.playlist) {
+    for (const ch of settings.playlist) {
+      const w = findLocalPlayerPortrait(ch.game.headers.White)?.imageUrl;
+      const b = findLocalPlayerPortrait(ch.game.headers.Black)?.imageUrl;
+      if (w) extraUrls.add(w);
+      if (b) extraUrls.add(b);
+    }
+  }
+
+  const [bgImage, logoImage, whiteAvatar, blackAvatar] = await Promise.all([
+    loadImageCached(bgUrl),
+    loadImageCached(normalizeLogoUrl(settings.logoDataUrl)),
+    loadImageCached(whiteUrl),
+    loadImageCached(blackUrl),
+    ...Array.from(extraUrls).map((u) => loadImageCached(u)),
+  ]);
+  return { bgImage, logoImage, whiteAvatar, blackAvatar };
+}
+
+function resolveAssets(assetsOrBg?: LoadedVideoAssets | HTMLImageElement | null): LoadedVideoAssets {
+  if (!assetsOrBg) {
+    return { bgImage: null, logoImage: null, whiteAvatar: null, blackAvatar: null };
+  }
+  if (typeof HTMLImageElement !== 'undefined' && assetsOrBg instanceof HTMLImageElement) {
+    return { bgImage: assetsOrBg, logoImage: null, whiteAvatar: null, blackAvatar: null };
+  }
+  if ('bgImage' in assetsOrBg) {
+    return assetsOrBg;
+  }
+  return { bgImage: null, logoImage: null, whiteAvatar: null, blackAvatar: null };
+}
+
+function getRookCastleSquares(color: 'w' | 'b', kingside: boolean): { from: string; to: string } {
+  if (color === 'w') {
+    return kingside ? { from: 'h1', to: 'f1' } : { from: 'a1', to: 'd1' };
+  }
+  return kingside ? { from: 'h8', to: 'f8' } : { from: 'a8', to: 'd8' };
+}
+
+function getEnPassantCapturedSquare(move: GameMove): string {
+  const file = move.to[0];
+  const rank = move.color === 'w' ? String(Number(move.to[1]) - 1) : String(Number(move.to[1]) + 1);
+  return `${file}${rank}`;
+}
+
+export function getClassificationBadge(
+  classification?: MoveClassification
+): { label: string; symbol: string; color: string } | null {
+  switch (classification) {
+    case 'brilliant':
+      return { label: '!! BRILLIANT', symbol: '!!', color: '#06B6D4' };
+    case 'great':
+      return { label: '! GREAT', symbol: '!', color: '#0EA5E9' };
+    case 'strong_tactical':
+      return { label: '⚡ TACTICAL', symbol: '⚡', color: '#D4A853' };
+    case 'only_move':
+      return { label: '! ONLY MOVE', symbol: '!', color: '#6366F1' };
+    case 'forced':
+      return { label: '□ FORCED', symbol: '□', color: '#8B5CF6' };
+    case 'best':
+      return { label: '★ BEST', symbol: '★', color: '#10B981' };
+    case 'excellent':
+      return { label: '✓ EXCELLENT', symbol: '✓', color: '#14B8A6' };
+    case 'book':
+      return { label: 'BOOK', symbol: 'Bk', color: '#78716C' };
+    case 'good':
+      return { label: 'GOOD', symbol: '○', color: '#64748B' };
+    case 'inaccuracy':
+      return { label: '?! INACCURACY', symbol: '?!', color: '#F59E0B' };
+    case 'mistake':
+      return { label: '? MISTAKE', symbol: '?', color: '#F97316' };
+    case 'missed_win':
+      return { label: '✕ MISSED WIN', symbol: '✕!', color: '#E11D48' };
+    case 'blunder':
+      return { label: '?? BLUNDER', symbol: '??', color: '#EF4444' };
+    default:
+      return null;
+  }
+}
+
+const VIDEO_ARROW_COLORS: Record<ArrowColor, string> = {
+  green: 'rgba(34, 197, 94, 0.92)',
+  red: 'rgba(239, 68, 68, 0.92)',
+  yellow: 'rgba(234, 179, 8, 0.92)',
+  blue: 'rgba(59, 130, 246, 0.92)',
+  cyan: 'rgba(6, 182, 212, 0.95)',
+  orange: 'rgba(249, 115, 22, 0.92)',
+};
+
+const SQUARE_HIGHLIGHT_COLORS: Record<string, string> = {
+  red: 'rgba(239, 68, 68, 0.45)',
+  green: 'rgba(34, 197, 94, 0.42)',
+  gold: 'rgba(212, 168, 83, 0.48)',
+  blue: 'rgba(59, 130, 246, 0.42)',
+  cyan: 'rgba(6, 182, 212, 0.45)',
+};
+
+function hasArabicChars(text: string): boolean {
+  return /[\u0600-\u06FF]/.test(text);
+}
+
+function drawCanvasBoardArrow(
+  ctx: CanvasRenderingContext2D,
+  arrow: BoardArrow,
+  boardX: number,
+  boardY: number,
+  squareSize: number,
+  flipped: boolean,
+  alpha = 1
+) {
+  if (!/^[a-h][1-8]$/.test(arrow.from) || !/^[a-h][1-8]$/.test(arrow.to) || arrow.from === arrow.to) {
+    return;
+  }
+  const g1 = squareToGrid(arrow.from, flipped);
+  const g2 = squareToGrid(arrow.to, flipped);
+  const x1 = boardX + (g1.col + 0.5) * squareSize;
+  const y1 = boardY + (g1.row + 0.5) * squareSize;
+  const x2 = boardX + (g2.col + 0.5) * squareSize;
+  const y2 = boardY + (g2.row + 0.5) * squareSize;
+
+  const dx = x2 - x1;
+  const dy = y2 - y1;
+  const len = Math.hypot(dx, dy) || 1;
+  const ux = dx / len;
+  const uy = dy / len;
+
+  const headLen = squareSize * 0.34;
+  const headWidth = squareSize * 0.24;
+  const lineW = squareSize * 0.13;
+
+  const startX = x1 + ux * (squareSize * 0.18);
+  const startY = y1 + uy * (squareSize * 0.18);
+  const endTipX = x2 - ux * (squareSize * 0.12);
+  const endTipY = y2 - uy * (squareSize * 0.12);
+  const shaftEndX = endTipX - ux * (headLen * 0.85);
+  const shaftEndY = endTipY - uy * (headLen * 0.85);
+
+  const color = VIDEO_ARROW_COLORS[arrow.color] || VIDEO_ARROW_COLORS.green;
+
+  ctx.save();
+  ctx.globalAlpha = alpha;
+  ctx.strokeStyle = color;
+  ctx.fillStyle = color;
+  ctx.lineWidth = lineW;
+  ctx.lineCap = 'round';
+  if (arrow.dashed) {
+    ctx.setLineDash([squareSize * 0.18, squareSize * 0.14]);
+  }
+  ctx.beginPath();
+  ctx.moveTo(startX, startY);
+  ctx.lineTo(shaftEndX, shaftEndY);
+  ctx.stroke();
+
+  ctx.setLineDash([]);
+  const px = -uy;
+  const py = ux;
+  ctx.beginPath();
+  ctx.moveTo(endTipX, endTipY);
+  ctx.lineTo(endTipX - ux * headLen + px * headWidth, endTipY - uy * headLen + py * headWidth);
+  ctx.lineTo(endTipX - ux * headLen - px * headWidth, endTipY - uy * headLen - py * headWidth);
+  ctx.closePath();
+  ctx.fill();
+
+  if (arrow.label) {
+    const mx = startX + (shaftEndX - startX) * 0.52;
+    const my = startY + (shaftEndY - startY) * 0.52;
+    const r = squareSize * 0.18;
+    ctx.beginPath();
+    ctx.arc(mx, my, r, 0, Math.PI * 2);
+    ctx.fillStyle = '#0B0D11';
+    ctx.fill();
+    ctx.lineWidth = Math.max(1.5, squareSize * 0.03);
+    ctx.strokeStyle = color;
+    ctx.stroke();
+
+    ctx.fillStyle = '#FFFFFF';
+    ctx.font = `800 ${Math.round(squareSize * 0.2)}px "JetBrains Mono", monospace`;
+    ctx.textAlign = 'center';
+    ctx.textBaseline = 'middle';
+    ctx.fillText(arrow.label, mx, my + 0.5);
+  }
+  ctx.restore();
+}
+
+function drawOnBoardCornerBadge(
+  ctx: CanvasRenderingContext2D,
+  square: string,
+  classification: MoveClassification,
+  boardX: number,
+  boardY: number,
+  squareSize: number,
+  flipped: boolean,
+  popProgress: number
+) {
+  const badge = getClassificationBadge(classification);
+  if (!badge || popProgress <= 0.05) return;
+
+  const g = squareToGrid(square, flipped);
+  const cx = boardX + (g.col + 0.82) * squareSize;
+  const cy = boardY + (g.row + 0.18) * squareSize;
+
+  const clamped = Math.min(1, popProgress);
+  const bounce =
+    clamped < 0.7 ? (clamped / 0.7) * 1.15 : 1.15 - ((clamped - 0.7) / 0.3) * 0.15;
+  const radius = squareSize * 0.225 * bounce;
+
+  ctx.save();
+  ctx.shadowColor = 'rgba(0,0,0,0.55)';
+  ctx.shadowBlur = squareSize * 0.12;
+  ctx.shadowOffsetY = 2;
+
+  ctx.beginPath();
+  ctx.arc(cx, cy, radius, 0, Math.PI * 2);
+  ctx.fillStyle = badge.color;
+  ctx.fill();
+
+  ctx.shadowColor = 'transparent';
+  ctx.lineWidth = Math.max(1.5, squareSize * 0.035);
+  ctx.strokeStyle = '#FFFFFF';
+  ctx.stroke();
+
+  ctx.fillStyle = '#FFFFFF';
+  ctx.font = `800 ${Math.round(squareSize * (badge.symbol.length > 1 ? 0.21 : 0.25) * bounce)}px "JetBrains Mono", "Outfit", sans-serif`;
+  ctx.textAlign = 'center';
+  ctx.textBaseline = 'middle';
+  ctx.fillText(badge.symbol, cx, cy + 0.5);
+  ctx.restore();
+}
+
+function buildAutoVideoArrowsForMove(move: GameMove): BoardArrow[] {
+  const detail = move.analysis;
+  if (!detail) return [];
+  const list: BoardArrow[] = [];
+
+  if (
+    move.classification === 'blunder' ||
+    move.classification === 'mistake' ||
+    move.classification === 'missed_win'
+  ) {
+    if (detail.opponentReplyUci[0] && detail.opponentReplyUci[0].length >= 4) {
+      list.push({
+        from: detail.opponentReplyUci[0].slice(0, 2),
+        to: detail.opponentReplyUci[0].slice(2, 4),
+        color: 'red',
+        label: '!',
+      });
+    }
+    if (detail.bestMoveUci && detail.bestMoveUci.length >= 4 && detail.bestMoveUci !== move.uci) {
+      list.push({
+        from: detail.bestMoveUci.slice(0, 2),
+        to: detail.bestMoveUci.slice(2, 4),
+        color: 'green',
+        dashed: true,
+      });
+    }
+  } else if (
+    move.classification === 'brilliant' ||
+    move.classification === 'great' ||
+    move.classification === 'strong_tactical'
+  ) {
+    const seq = detail.opponentReplyUci.slice(0, 3);
+    seq.forEach((uci, idx) => {
+      if (uci.length < 4) return;
+      list.push({
+        from: uci.slice(0, 2),
+        to: uci.slice(2, 4),
+        color: idx === 0 ? 'blue' : idx === 1 ? 'cyan' : 'orange',
+        label: String(idx + 1),
+      });
+    });
+  }
+  return list;
+}
+
+function wrapTextLines(
+  ctx: CanvasRenderingContext2D,
+  text: string,
+  maxWidth: number,
+  maxLines: number
+): string[] {
+  const words = text.trim().split(/\s+/);
+  const lines: string[] = [];
+  let cur = '';
+  for (const w of words) {
+    const cand = cur ? `${cur} ${w}` : w;
+    if (ctx.measureText(cand).width <= maxWidth) {
+      cur = cand;
+    } else {
+      if (cur) lines.push(cur);
+      cur = w;
+      if (lines.length >= maxLines) break;
+    }
+  }
+  if (cur && lines.length < maxLines) lines.push(cur);
+  if (lines.length === 0 && text.trim()) lines.push(text.trim().slice(0, 48));
+  return lines;
+}
+
+function drawCaptionCallout(
+  ctx: CanvasRenderingContext2D,
+  text: string,
+  position: 'top' | 'bottom',
+  style: 'dark' | 'gold' | 'crimson',
+  boardX: number,
+  boardY: number,
+  boardSize: number,
+  scale: number,
+  accent: string,
+  alpha: number
+) {
+  const trimmed = text.trim();
+  if (!trimmed || alpha <= 0.02) return;
+
+  const isRtl = hasArabicChars(trimmed);
+  const fontSize = Math.round(16 * scale);
+  const padX = Math.round(16 * scale);
+  const padY = Math.round(10 * scale);
+  const maxBoxW = boardSize * 0.92;
+
+  ctx.save();
+  ctx.globalAlpha = alpha;
+  ctx.font = `700 ${fontSize}px "IBM Plex Sans Arabic", "Plus Jakarta Sans", sans-serif`;
+  ctx.direction = isRtl ? 'rtl' : 'ltr';
+
+  const lines = wrapTextLines(ctx, trimmed, maxBoxW - padX * 2, 2);
+  let widest = 0;
+  for (const l of lines) widest = Math.max(widest, ctx.measureText(l).width);
+  const boxW = Math.min(maxBoxW, Math.max(boardSize * 0.42, widest + padX * 2));
+  const lineH = fontSize * 1.38;
+  const boxH = lines.length * lineH + padY * 1.6;
+  const bx = boardX + (boardSize - boxW) / 2;
+  const by =
+    position === 'top'
+      ? boardY + Math.round(14 * scale)
+      : boardY + boardSize - boxH - Math.round(14 * scale);
+
+  ctx.shadowColor = 'rgba(0, 0, 0, 0.72)';
+  ctx.shadowBlur = 18 * scale;
+  ctx.shadowOffsetY = 5 * scale;
+
+  ctx.fillStyle =
+    style === 'gold'
+      ? 'rgba(30, 23, 10, 0.92)'
+      : style === 'crimson'
+      ? 'rgba(42, 10, 14, 0.92)'
+      : 'rgba(11, 13, 17, 0.92)';
+  ctx.strokeStyle = style === 'gold' ? '#D4A853' : style === 'crimson' ? '#F87171' : accent;
+  ctx.lineWidth = Math.max(1.5, 1.8 * scale);
+  drawRoundedRect(ctx, bx, by, boxW, boxH, 10 * scale);
+  ctx.fill();
+  ctx.shadowColor = 'transparent';
+  ctx.stroke();
+
+  ctx.fillStyle = style === 'gold' ? '#FDE68A' : '#FFFFFF';
+  ctx.textAlign = 'center';
+  ctx.textBaseline = 'middle';
+  const centerX = bx + boxW / 2;
+  const startY = by + boxH / 2 - ((lines.length - 1) * lineH) / 2;
+  lines.forEach((line, idx) => {
+    ctx.fillText(line, centerX, startY + idx * lineH);
+  });
+  ctx.restore();
+}
+
+function drawDedicatedCommentaryCard(
+  ctx: CanvasRenderingContext2D,
+  x: number,
+  y: number,
+  w: number,
+  h: number,
+  titleTag: string,
+  text: string,
+  style: 'dark' | 'gold' | 'crimson',
+  badge: { label: string; symbol: string; color: string } | null,
+  accent: string,
+  scale: number,
+  alpha: number,
+  countdownBadge?: string
+) {
+  if (h < 42 * scale || alpha <= 0.02) return;
+  const isRtl = hasArabicChars(text) || hasArabicChars(titleTag);
+
+  ctx.save();
+  ctx.globalAlpha = alpha;
+  ctx.fillStyle =
+    style === 'gold'
+      ? 'rgba(32, 24, 10, 0.92)'
+      : style === 'crimson'
+      ? 'rgba(40, 11, 16, 0.92)'
+      : 'rgba(16, 20, 28, 0.94)';
+  ctx.strokeStyle =
+    style === 'gold' ? 'rgba(212, 168, 83, 0.65)' : style === 'crimson' ? 'rgba(248, 113, 113, 0.6)' : 'rgba(255, 255, 255, 0.14)';
+  ctx.lineWidth = Math.max(1.2, 1.5 * scale);
+  drawRoundedRect(ctx, x, y, w, h, 10 * scale);
+  ctx.fill();
+  ctx.stroke();
+
+  const pad = Math.round(14 * scale);
+  // Header pill / tag
+  ctx.font = `700 ${Math.round(11 * scale)}px "IBM Plex Sans Arabic", "JetBrains Mono", sans-serif`;
+  ctx.fillStyle = style === 'crimson' ? '#FCA5A5' : accent;
+  ctx.direction = isRtl ? 'rtl' : 'ltr';
+  ctx.textAlign = isRtl ? 'right' : 'left';
+  ctx.textBaseline = 'top';
+  ctx.fillText(titleTag, isRtl ? x + w - pad : x + pad, y + Math.round(10 * scale));
+
+  // Optional badge or countdown pill on opposite corner
+  if (countdownBadge) {
+    const pillW = Math.round(62 * scale);
+    const pillH = Math.round(22 * scale);
+    const px = isRtl ? x + pad : x + w - pad - pillW;
+    const py = y + Math.round(8 * scale);
+    ctx.fillStyle = '#D4A853';
+    drawRoundedRect(ctx, px, py, pillW, pillH, pillH / 2);
+    ctx.fill();
+    ctx.fillStyle = '#0B0D11';
+    ctx.textAlign = 'center';
+    ctx.textBaseline = 'middle';
+    ctx.font = `800 ${Math.round(11 * scale)}px "JetBrains Mono", sans-serif`;
+    ctx.fillText(countdownBadge, px + pillW / 2, py + pillH / 2 + 0.5);
+  } else if (badge) {
+    ctx.fillStyle = badge.color;
+    ctx.textAlign = isRtl ? 'left' : 'right';
+    ctx.font = `700 ${Math.round(11 * scale)}px "JetBrains Mono", sans-serif`;
+    ctx.fillText(badge.label, isRtl ? x + pad : x + w - pad, y + Math.round(10 * scale));
+  }
+
+  // Body lines
+  const trimmed = text.trim();
+  const bodyFontSize = Math.round((h > 110 * scale ? 14 : 13) * scale);
+  ctx.font = `600 ${bodyFontSize}px "IBM Plex Sans Arabic", "Plus Jakarta Sans", sans-serif`;
+  ctx.fillStyle = style === 'gold' ? '#FEF3C7' : '#F3F4F6';
+  ctx.textAlign = isRtl ? 'right' : 'left';
+  ctx.textBaseline = 'top';
+
+  const maxTextW = Math.max(60, w - pad * 2);
+  const maxLines = h > 125 * scale ? 4 : h > 95 * scale ? 3 : 2;
+  const lines = wrapTextLines(ctx, trimmed, maxTextW, maxLines);
+  const lineH = bodyFontSize * 1.38;
+  const startY = y + Math.round(32 * scale);
+
+  lines.forEach((ln, idx) => {
+    ctx.fillText(ln, isRtl ? x + w - pad : x + pad, startY + idx * lineH);
+  });
+  ctx.restore();
+}
+
+function drawCustomLogo(
+  ctx: CanvasRenderingContext2D,
+  settings: VideoSettings,
+  logoImg: HTMLImageElement | null,
+  boardX: number,
+  boardY: number,
+  boardSize: number,
+  width: number,
+  height: number,
+  timeSec: number,
+  scale: number
+) {
+  const mode = settings.logoMode || 'floating';
+  if (mode === 'off') return;
+  const watermarkText = settings.channelWatermark?.trim() || '';
+  if (!logoImg && !watermarkText) return;
+
+  const opacity = Math.max(0.1, Math.min(1, settings.logoOpacity ?? 0.52));
+  const maxSize = Math.max(28, Math.min(200, settings.logoSize ?? 80)) * scale;
+  const logoSource = logoImg ? prepareTransparentLogoSource(logoImg) : null;
+
+  let drawW = maxSize;
+  let drawH = maxSize * 0.42;
+  if (logoSource) {
+    const ratio = logoSource.width / Math.max(1, logoSource.height);
+    if (ratio >= 1) {
+      drawW = maxSize;
+      drawH = maxSize / ratio;
+    } else {
+      drawH = maxSize;
+      drawW = maxSize * ratio;
+    }
+  } else {
+    ctx.save();
+    ctx.font = `800 ${Math.round(Math.max(13, maxSize * 0.24))}px "IBM Plex Sans Arabic", "Outfit", sans-serif`;
+    const measured = ctx.measureText(watermarkText.slice(0, 24)).width + 24 * scale;
+    ctx.restore();
+    drawW = Math.min(boardSize * 0.65, measured);
+    drawH = Math.max(28 * scale, maxSize * 0.38);
+  }
+
+  let lx = 0;
+  let ly = 0;
+
+  if (mode === 'floating') {
+    const speed = Math.max(0.15, Math.min(2.6, settings.logoDriftSpeed ?? 0.9));
+    const freq = 0.42 * speed;
+    const pad = Math.round(18 * scale);
+    const minX = pad;
+    const maxX = Math.max(minX, width - drawW - pad);
+    const minY = pad;
+    const maxY = Math.max(minY, height - drawH - pad);
+    const nx = 0.5 + 0.48 * Math.sin(timeSec * freq + 0.45);
+    const ny = 0.5 + 0.48 * Math.cos(timeSec * freq * 0.73 + 1.15);
+    lx = minX + (maxX - minX) * Math.max(0, Math.min(1, nx));
+    ly = minY + (maxY - minY) * Math.max(0, Math.min(1, ny));
+  } else if (mode === 'top_left') {
+    lx = Math.round(24 * scale);
+    ly = Math.round(24 * scale);
+  } else if (mode === 'bottom_right') {
+    lx = width - drawW - Math.round(24 * scale);
+    ly = height - drawH - Math.round(22 * scale);
+  } else {
+    // top_right
+    lx = width - drawW - Math.round(24 * scale);
+    ly = Math.round(22 * scale);
+  }
+
+  ctx.save();
+  ctx.globalAlpha = opacity;
+  ctx.shadowColor = 'rgba(0, 0, 0, 0.55)';
+  ctx.shadowBlur = 10 * scale;
+
+  if (logoSource) {
+    ctx.drawImage(logoSource, lx, ly, drawW, drawH);
+  } else if (watermarkText) {
+    const isRtl = hasArabicChars(watermarkText);
+    ctx.fillStyle = 'rgba(11, 13, 17, 0.72)';
+    ctx.strokeStyle = 'rgba(212, 168, 83, 0.65)';
+    ctx.lineWidth = Math.max(1, 1.4 * scale);
+    drawRoundedRect(ctx, lx, ly, drawW, drawH, drawH / 2);
+    ctx.fill();
+    ctx.stroke();
+
+    ctx.fillStyle = '#FFFFFF';
+    ctx.direction = isRtl ? 'rtl' : 'ltr';
+    ctx.font = `800 ${Math.round(Math.max(13, maxSize * 0.22))}px "IBM Plex Sans Arabic", "Outfit", sans-serif`;
+    ctx.textAlign = 'center';
+    ctx.textBaseline = 'middle';
+    ctx.fillText(watermarkText.slice(0, 24), lx + drawW / 2, ly + drawH / 2 + 0.5);
+  }
+  ctx.restore();
+}
+
+function drawXRayAttackHeatmap(
+  ctx: CanvasRenderingContext2D,
+  fen: string,
+  defenderColor: 'w' | 'b',
+  boardX: number,
+  boardY: number,
+  squareSize: number,
+  flipped: boolean,
+  timeSec: number
+) {
+  try {
+    const chess = new Chess(fen);
+    const board = chess.board();
+    let kingFile = -1;
+    let kingRank = -1;
+    for (let r = 0; r < 8; r++) {
+      for (let c = 0; c < 8; c++) {
+        const cell = board[r][c];
+        if (cell && cell.type === 'k' && cell.color === defenderColor) {
+          kingFile = c;
+          kingRank = 8 - r;
+          break;
+        }
+      }
+      if (kingFile >= 0) break;
+    }
+    if (kingFile < 0) return;
+
+    const attackerColor = defenderColor === 'w' ? 'b' : 'w';
+    const pulse = 0.28 + 0.1 * Math.sin(timeSec * 6.5);
+
+    ctx.save();
+    for (let df = -1; df <= 1; df++) {
+      for (let dr = -1; dr <= 1; dr++) {
+        const f = kingFile + df;
+        const rk = kingRank + dr;
+        if (f < 0 || f > 7 || rk < 1 || rk > 8) continue;
+        const sq = `${String.fromCharCode(97 + f)}${rk}` as Parameters<Chess['isAttacked']>[0];
+        if (chess.isAttacked(sq, attackerColor)) {
+          const g = squareToGrid(sq, flipped);
+          const sx = boardX + g.col * squareSize;
+          const sy = boardY + g.row * squareSize;
+          ctx.fillStyle = `rgba(239, 68, 68, ${df === 0 && dr === 0 ? pulse + 0.16 : pulse})`;
+          ctx.fillRect(sx, sy, squareSize, squareSize);
+          ctx.strokeStyle = 'rgba(248, 113, 113, 0.7)';
+          ctx.lineWidth = Math.max(1, squareSize * 0.035);
+          ctx.strokeRect(sx + 1, sy + 1, squareSize - 2, squareSize - 2);
+        }
+      }
+    }
+    ctx.restore();
+  } catch {
+    // ignore malformed FEN
+  }
+}
+
+function drawHeartbeatWidget(
+  ctx: CanvasRenderingContext2D,
+  x: number,
+  y: number,
+  w: number,
+  h: number,
+  bpm: number,
+  accent: string,
+  scale: number,
+  timeSec: number
+) {
+  ctx.save();
+  ctx.fillStyle = 'rgba(18, 21, 28, 0.9)';
+  ctx.strokeStyle = bpm >= 130 ? 'rgba(239, 68, 68, 0.55)' : 'rgba(255, 255, 255, 0.12)';
+  ctx.lineWidth = 1;
+  drawRoundedRect(ctx, x, y, w, h, 8 * scale);
+  ctx.fill();
+  ctx.stroke();
+
+  const heartColor = bpm >= 135 ? '#EF4444' : bpm >= 105 ? '#F59E0B' : accent;
+  const beatRate = (bpm / 60) * Math.PI * 2;
+  const pulseSize = 1 + 0.22 * Math.max(0, Math.sin(timeSec * beatRate));
+
+  const dotX = x + Math.round(16 * scale);
+  const midY = y + h / 2;
+  ctx.beginPath();
+  ctx.arc(dotX, midY, Math.round(4.5 * scale * pulseSize), 0, Math.PI * 2);
+  ctx.fillStyle = heartColor;
+  ctx.fill();
+
+  ctx.fillStyle = '#F9FAFB';
+  ctx.font = `800 ${Math.round(12.5 * scale)}px "JetBrains Mono", monospace`;
+  ctx.textAlign = 'left';
+  ctx.textBaseline = 'middle';
+  ctx.fillText(`${Math.round(bpm)} BPM`, x + Math.round(28 * scale), midY + 0.5);
+
+  // Live ECG waveform on right half
+  const waveX = x + Math.round(104 * scale);
+  const waveW = Math.max(40, w - Math.round(118 * scale));
+  ctx.beginPath();
+  const samples = 44;
+  for (let i = 0; i <= samples; i++) {
+    const frac = i / samples;
+    const px = waveX + frac * waveW;
+    const phase = (frac * 3.2 - timeSec * (bpm / 45)) % 1;
+    const pNorm = phase < 0 ? phase + 1 : phase;
+    let spike = 0;
+    if (pNorm > 0.42 && pNorm < 0.48) spike = -0.35;
+    else if (pNorm >= 0.48 && pNorm < 0.54) spike = 0.95;
+    else if (pNorm >= 0.54 && pNorm < 0.6) spike = -0.55;
+    else spike = Math.sin(frac * Math.PI * 6 + timeSec * 4) * 0.08;
+    const amp = (h * 0.34) * Math.min(1.25, 0.5 + (bpm - 70) / 110);
+    const py = midY - spike * amp;
+    if (i === 0) ctx.moveTo(px, py);
+    else ctx.lineTo(px, py);
+  }
+  ctx.strokeStyle = heartColor;
+  ctx.lineWidth = Math.max(1.5, 1.8 * scale);
+  ctx.stroke();
+  ctx.restore();
+}
+
+function renderViralHookSlate(
+  ctx: CanvasRenderingContext2D,
+  width: number,
+  height: number,
+  timeSec: number,
+  hookEnd: number,
+  hookText: string,
+  totalChapters: number,
+  accent: string,
+  scale: number
+) {
+  const fadeOut = timeSec > hookEnd - 0.25 ? Math.max(0, (hookEnd - timeSec) / 0.25) : 1;
+  const pop = Math.min(1, timeSec / 0.18);
+
+  ctx.save();
+  ctx.globalAlpha = fadeOut;
+  ctx.fillStyle = 'rgba(7, 9, 14, 0.84)';
+  ctx.fillRect(0, 0, width, height);
+
+  // Subtle diagonal crimson/gold energy glow
+  const glow = ctx.createRadialGradient(width / 2, height / 2, 20, width / 2, height / 2, width * 0.55);
+  glow.addColorStop(0, 'rgba(239, 68, 68, 0.26)');
+  glow.addColorStop(0.6, 'rgba(212, 168, 83, 0.12)');
+  glow.addColorStop(1, 'rgba(0, 0, 0, 0)');
+  ctx.fillStyle = glow;
+  ctx.fillRect(0, 0, width, height);
+
+  const badgeW = Math.round(Math.min(width * 0.72, 320 * scale));
+  const badgeH = Math.round(30 * scale);
+  const bx = (width - badgeW) / 2;
+  const by = height * 0.31;
+  ctx.fillStyle = '#EF4444';
+  drawRoundedRect(ctx, bx, by, badgeW, badgeH, badgeH / 2);
+  ctx.fill();
+
+  ctx.fillStyle = '#FFFFFF';
+  ctx.textAlign = 'center';
+  ctx.textBaseline = 'middle';
+  ctx.font = `800 ${Math.round(12.5 * scale)}px "JetBrains Mono", sans-serif`;
+  const tag = totalChapters > 1 ? `${totalChapters}-GAME CHESS MARATHON` : 'WATCH UNTIL THE END!';
+  ctx.fillText(tag, width / 2, by + badgeH / 2 + 0.5);
+
+  // Bold Shock Headline
+  const displayHook = (hookText.trim() || 'UNBELIEVABLE SACRIFICE!!').toUpperCase();
+  const fontSize = Math.round((width > height ? 44 : 34) * scale * (0.9 + 0.1 * pop));
+  ctx.font = `900 ${fontSize}px "IBM Plex Sans Arabic", "Outfit", sans-serif`;
+  ctx.fillStyle = '#FFFFFF';
+  ctx.shadowColor = 'rgba(0, 0, 0, 0.8)';
+  ctx.shadowBlur = 18 * scale;
+  const lines = wrapTextLines(ctx, displayHook, width * 0.8, 3);
+  const lineH = fontSize * 1.22;
+  const startY = height * 0.48 - ((lines.length - 1) * lineH) / 2;
+  lines.forEach((ln, idx) => {
+    ctx.fillStyle = idx === 0 ? '#FFFFFF' : accent;
+    ctx.fillText(ln, width / 2, startY + idx * lineH);
+  });
+  ctx.restore();
+}
+
+function renderChapterTransitionSlate(
+  ctx: CanvasRenderingContext2D,
+  width: number,
+  height: number,
+  tr: ChapterTransitionSlot,
+  timeSec: number,
+  guessElo: boolean,
+  accent: string,
+  scale: number
+) {
+  const dur = Math.max(0.4, tr.endSec - tr.startSec);
+  const local = timeSec - tr.startSec;
+  const alpha =
+    local < 0.25 ? local / 0.25 : local > dur - 0.25 ? (dur - local) / 0.25 : 1;
+
+  ctx.save();
+  ctx.globalAlpha = Math.max(0, Math.min(1, alpha));
+  ctx.fillStyle = 'rgba(8, 10, 15, 0.9)';
+  ctx.fillRect(0, 0, width, height);
+
+  const cardW = Math.min(width * 0.86, 640 * scale);
+  const cardH = Math.round(230 * scale);
+  const cx = (width - cardW) / 2;
+  const cy = (height - cardH) / 2;
+
+  ctx.fillStyle = 'rgba(16, 20, 28, 0.96)';
+  ctx.strokeStyle = accent;
+  ctx.lineWidth = Math.max(1.8, 2.2 * scale);
+  drawRoundedRect(ctx, cx, cy, cardW, cardH, 16 * scale);
+  ctx.fill();
+  ctx.stroke();
+
+  ctx.textAlign = 'center';
+  ctx.textBaseline = 'middle';
+  ctx.fillStyle = accent;
+  ctx.font = `800 ${Math.round(13 * scale)}px "JetBrains Mono", monospace`;
+  ctx.fillText(`GAME ${tr.chapterIndex + 1} OF ${tr.totalChapters}`, width / 2, cy + Math.round(34 * scale));
+
+  // Cumulative Score Pill
+  const scorePillW = Math.round(230 * scale);
+  const scorePillH = Math.round(30 * scale);
+  ctx.fillStyle = 'rgba(212, 168, 83, 0.14)';
+  ctx.strokeStyle = 'rgba(212, 168, 83, 0.45)';
+  ctx.lineWidth = 1;
+  drawRoundedRect(ctx, (width - scorePillW) / 2, cy + Math.round(52 * scale), scorePillW, scorePillH, scorePillH / 2);
+  ctx.fill();
+  ctx.stroke();
+
+  ctx.fillStyle = '#FDE68A';
+  ctx.font = `700 ${Math.round(12.5 * scale)}px "JetBrains Mono", monospace`;
+  ctx.fillText(
+    `SERIES SCORE: ${tr.whiteScoreBefore}  –  ${tr.blackScoreBefore}`,
+    width / 2,
+    cy + Math.round(67 * scale)
+  );
+
+  // Title
+  ctx.fillStyle = '#FFFFFF';
+  ctx.font = `800 ${Math.round(24 * scale)}px "IBM Plex Sans Arabic", "Outfit", sans-serif`;
+  ctx.fillText(tr.title.slice(0, 38), width / 2, cy + Math.round(118 * scale));
+
+  // Players line
+  const matchup = guessElo
+    ? 'Player White (??? Elo)  vs  Player Black (??? Elo)'
+    : `${tr.game.headers.White} (${tr.game.headers.WhiteElo})  vs  ${tr.game.headers.Black} (${tr.game.headers.BlackElo})`;
+  ctx.fillStyle = '#D1D5DB';
+  ctx.font = `600 ${Math.round(15 * scale)}px "Plus Jakarta Sans", sans-serif`;
+  ctx.fillText(matchup.slice(0, 52), width / 2, cy + Math.round(156 * scale));
+
+  // Opening / Note
+  ctx.fillStyle = '#9CA3AF';
+  ctx.font = `500 ${Math.round(13 * scale)}px "Plus Jakarta Sans", sans-serif`;
+  ctx.fillText(
+    `${tr.game.eco} · ${tr.chapterNote || tr.game.openingName}`.slice(0, 56),
+    width / 2,
+    cy + Math.round(190 * scale)
+  );
+  ctx.restore();
+}
+
+const BG_STAGE_CACHE = new Map<string, HTMLCanvasElement>();
+
+function getOrBuildBackgroundLayer(
+  width: number,
+  height: number,
+  bgId: string,
+  bg: (typeof BACKGROUNDS)[keyof typeof BACKGROUNDS],
+  bgImage: HTMLImageElement | null,
+  customBgDataUrl?: string
+): HTMLCanvasElement | null {
+  if (typeof document === 'undefined') return null;
+  const activeBgUrl = customBgDataUrl || bg.imageUrl || '';
+  const imgReady = Boolean(bgImage && activeBgUrl && bgImage.complete && bgImage.naturalWidth > 0);
+  const urlTag = customBgDataUrl
+    ? `custom_${customBgDataUrl.length}_${customBgDataUrl.slice(-16)}`
+    : bg.imageUrl || 'none';
+  const key = `${width}x${height}_${bgId}_${urlTag}_${imgReady ? 'img' : 'grad'}`;
+  const cached = BG_STAGE_CACHE.get(key);
+  if (cached) return cached;
+
+  const off = document.createElement('canvas');
+  off.width = width;
+  off.height = height;
+  const octx = off.getContext('2d', { alpha: false });
+  if (!octx) return null;
+
+  const grad = octx.createLinearGradient(0, 0, width, height);
+  grad.addColorStop(0, bg.primaryColor);
+  grad.addColorStop(1, bg.secondaryColor);
+  octx.fillStyle = grad;
+  octx.fillRect(0, 0, width, height);
+
+  if (imgReady && bgImage) {
+    const imgRatio = bgImage.width / bgImage.height;
+    const canvasRatio = width / height;
+    let drawW = width;
+    let drawH = height;
+    let drawX = 0;
+    let drawY = 0;
+    if (imgRatio > canvasRatio) {
+      drawW = height * imgRatio;
+      drawX = (width - drawW) / 2;
+    } else {
+      drawH = width / imgRatio;
+      drawY = (height - drawH) / 2;
+    }
+    octx.globalAlpha = 0.52;
+    octx.drawImage(bgImage, drawX, drawY, drawW, drawH);
+    octx.globalAlpha = 1;
+    const scrim = octx.createRadialGradient(
+      width * 0.5,
+      height * 0.5,
+      width * 0.1,
+      width * 0.5,
+      height * 0.5,
+      width * 0.75
+    );
+    scrim.addColorStop(0, 'rgba(10, 12, 17, 0.45)');
+    scrim.addColorStop(1, 'rgba(6, 8, 12, 0.88)');
+    octx.fillStyle = scrim;
+    octx.fillRect(0, 0, width, height);
+  } else {
+    const glow = octx.createRadialGradient(
+      width * 0.5,
+      height * 0.45,
+      20,
+      width * 0.5,
+      height * 0.45,
+      Math.max(width, height) * 0.65
+    );
+    glow.addColorStop(0, bg.accentGlow);
+    glow.addColorStop(1, 'rgba(0,0,0,0)');
+    octx.fillStyle = glow;
+    octx.fillRect(0, 0, width, height);
+  }
+
+  if (BG_STAGE_CACHE.size > 16) BG_STAGE_CACHE.clear();
+  BG_STAGE_CACHE.set(key, off);
+  return off;
+}
+
+export function renderVideoFrame(
+  ctx: CanvasRenderingContext2D,
+  width: number,
+  height: number,
+  timeSec: number,
+  game: ParsedGame,
+  settings: VideoSettings,
+  assetsOrBg?: LoadedVideoAssets | HTMLImageElement | null
+) {
+  const assets = resolveAssets(assetsOrBg);
+  const tpl = VIDEO_TEMPLATES.find((t) => t.id === settings.templateId) || VIDEO_TEMPLATES[0];
+  const bg = BACKGROUNDS[settings.backgroundId] || BACKGROUNDS.obsidian_stage;
+  const boardTheme = BOARD_THEMES[settings.boardTheme] || BOARD_THEMES.obsidian_gold;
+  const timeline = computeTimeline(game, settings);
+  const scale = Math.min(width, height) / 720;
+
+  // 1. Background stage (blitted from offscreen cache for high-speed MP4 encoding)
+  const bgCached = getOrBuildBackgroundLayer(
+    width,
+    height,
+    settings.backgroundId,
+    bg,
+    assets.bgImage,
+    settings.customBgDataUrl
+  );
+  if (bgCached) {
+    ctx.drawImage(bgCached, 0, 0);
+  } else {
+    ctx.fillStyle = bg.primaryColor;
+    ctx.fillRect(0, 0, width, height);
+  }
+
+  // Determine active timeline phase & chapter
+  const inViralHook = timeline.hookEnd > 0 && timeSec < timeline.hookEnd;
+  const inIntro = !inViralHook && timeSec < timeline.introEnd;
+  const inOutro = timeSec >= timeline.movesEnd;
+  const activeTransition =
+    !inViralHook && !inIntro && !inOutro
+      ? timeline.chapterTransitions.find((tr) => timeSec >= tr.startSec && timeSec < tr.endSec) || null
+      : null;
+
+  let activeMoveIndex = -1;
+  let activeSlot: MoveTimingSlot | null = null;
+  let moveLocalT = 1;
+  let slotElapsed = 0;
+  let slotTotal = timeline.effectiveMoveDuration;
+  let inPuzzleFreeze = false;
+  let puzzleRemainingSec = 0;
+  let inGhostReplay = false;
+  let ghostLocalT = 0;
+
+  if (!inViralHook && !inIntro && !inOutro && !activeTransition && timeline.moveSlots.length > 0) {
+    for (let i = 0; i < timeline.moveSlots.length; i++) {
+      const s = timeline.moveSlots[i];
+      if (timeSec >= s.startSec && timeSec < s.endSec) {
+        activeMoveIndex = s.plyIndex;
+        activeSlot = s;
+        break;
+      }
+    }
+    if (activeSlot) {
+      if (timeSec < activeSlot.moveBeginSec) {
+        inPuzzleFreeze = true;
+        puzzleRemainingSec = Math.max(1, Math.ceil(activeSlot.moveBeginSec - timeSec));
+        moveLocalT = 0;
+        slotElapsed = 0;
+      } else {
+        slotElapsed = timeSec - activeSlot.moveBeginSec;
+        slotTotal = Math.max(0.1, activeSlot.endSec - activeSlot.moveBeginSec);
+        const glideSpan = Math.max(0.08, activeSlot.glideEndSec - activeSlot.moveBeginSec);
+        moveLocalT = Math.min(1, slotElapsed / glideSpan);
+        if (
+          activeSlot.ghostStartSec !== undefined &&
+          activeSlot.ghostEndSec !== undefined &&
+          timeSec >= activeSlot.ghostStartSec &&
+          timeSec < activeSlot.ghostEndSec
+        ) {
+          inGhostReplay = true;
+          const ghostGlide = Math.max(0.25, (activeSlot.ghostEndSec - activeSlot.ghostStartSec) * 0.62);
+          ghostLocalT = Math.min(1, (timeSec - activeSlot.ghostStartSec) / ghostGlide);
+        }
+      }
+    }
+  } else if (inOutro && timeline.moveSlots.length > 0) {
+    const lastSlot = timeline.moveSlots[timeline.moveSlots.length - 1];
+    activeMoveIndex = lastSlot.plyIndex;
+    activeSlot = lastSlot;
+    moveLocalT = 1;
+  }
+
+  const activeChapterIdx = activeTransition
+    ? activeTransition.chapterIndex
+    : activeSlot
+    ? activeSlot.chapterIndex
+    : inOutro && timeline.chapters.length > 0
+    ? timeline.chapters.length - 1
+    : 0;
+  const activeChapter = timeline.chapters[activeChapterIdx] || timeline.chapters[0];
+  const activeGame = activeChapter?.game || game;
+  const chapterClipStart = activeChapter?.clipStartIdx ?? 0;
+  const chapterInitFen = activeChapter?.initialBoardFen || activeGame.initialFen;
+  const chapterAnnotations = activeChapter?.annotations || settings.moveAnnotations || {};
+
+  const easedT = easeInOutCubic(moveLocalT);
+  const activeMove = !activeTransition && activeMoveIndex >= 0 ? activeGame.moves[activeMoveIndex] : null;
+  const prevClipMove =
+    !activeTransition && activeMoveIndex > chapterClipStart ? activeGame.moves[activeMoveIndex - 1] : null;
+
+  // Displayed telemetry hides upcoming puzzle solution until puzzle freeze ends
+  const visibleMove = inPuzzleFreeze ? prevClipMove : activeMove;
+  const visibleMoveIndex = inPuzzleFreeze
+    ? prevClipMove
+      ? activeMoveIndex - 1
+      : -1
+    : activeMoveIndex;
+
+  const activeAnn: VideoMoveAnnotation | undefined = visibleMove
+    ? chapterAnnotations[visibleMove.ply]
+    : undefined;
+
+  const currentBoardFen =
+    inViralHook || inIntro || activeTransition
+      ? chapterInitFen
+      : inPuzzleFreeze
+      ? activeMove?.beforeFen || chapterInitFen
+      : activeMove
+      ? moveLocalT >= 1
+        ? activeMove.afterFen
+        : activeMove.beforeFen
+      : chapterInitFen;
+
+  const currentEvalCp =
+    visibleMove?.evalCp ?? (visibleMoveIndex > 0 ? activeGame.moves[visibleMoveIndex - 1]?.evalCp : 20);
+  const currentEvalMate = visibleMove?.evalMate;
+  const whitePct = evalToWhitePercent(currentEvalCp, currentEvalMate);
+
+  // Compute Heartbeat BPM from eval swing & drama
+  const prevEvalCp =
+    visibleMoveIndex > 0 ? activeGame.moves[visibleMoveIndex - 1]?.evalCp ?? 20 : 20;
+  const evalSwingCp =
+    currentEvalCp !== undefined && prevEvalCp !== undefined ? Math.abs(currentEvalCp - prevEvalCp) : 0;
+  const dynamicBpm = Math.max(
+    72,
+    Math.min(
+      184,
+      74 +
+        Math.min(52, evalSwingCp * 0.12) +
+        (visibleMove?.isCheck ? 24 : 0) +
+        (visibleMove?.isCheckmate ? 44 : 0) +
+        (visibleMove?.classification === 'brilliant' || visibleMove?.classification === 'blunder' ? 28 : 0)
+    )
+  );
+
+  // Compute White/Black clocks up to visibleMoveIndex
+  let whiteClock = '';
+  let blackClock = '';
+  if (settings.showClocks !== false && visibleMoveIndex >= 0) {
+    for (let k = visibleMoveIndex; k >= 0; k--) {
+      const m = activeGame.moves[k];
+      if (!m?.clockText) continue;
+      if (m.color === 'w' && !whiteClock) whiteClock = m.clockText;
+      if (m.color === 'b' && !blackClock) blackClock = m.clockText;
+      if (whiteClock && blackClock) break;
+    }
+  }
+
+  // Compute captured pieces + material advantage for HUD
+  const material =
+    settings.showCapturedMaterial !== false ? computeCapturedAndMaterial(currentBoardFen) : null;
+
+  // 2. Layout Geometry (16:9, 9:16, 1:1)
+  const isVertical = settings.aspectRatio === '9:16';
+  const isSquare = settings.aspectRatio === '1:1';
+
+  let boardSize = 0;
+  let boardX = 0;
+  let boardY = 0;
+
+  if (isVertical) {
+    boardSize = Math.round(width * 0.84);
+    boardX = Math.round((width - boardSize) / 2);
+    boardY = Math.round((height - boardSize) * 0.36);
+  } else if (isSquare) {
+    boardSize = Math.round(height * 0.6);
+    boardX = Math.round((width - boardSize) / 2);
+    boardY = Math.round(height * 0.14);
+  } else {
+    boardSize = Math.round(height * 0.78);
+    const leftMargin = Math.round(width * 0.052);
+    boardX = settings.showEvalBar ? leftMargin + Math.round(28 * scale) : leftMargin;
+    boardY = Math.round((height - boardSize) / 2);
+  }
+
+  const squareSize = boardSize / 8;
+  const framePad = Math.round(10 * scale);
+  const cornerR = Math.round(tpl.boardCornerRadius * scale);
+
+  // Determine impact FX shake & board zoom (disabled during puzzle freeze!)
+  const effectiveBadge: MoveClassification | undefined =
+    !inPuzzleFreeze && visibleMove
+      ? activeAnn?.badge === 'none'
+        ? undefined
+        : activeAnn?.badge ?? visibleMove.classification
+      : undefined;
+
+  const triggerImpact =
+    !inPuzzleFreeze &&
+    Boolean(activeMove) &&
+    (activeAnn?.impactFx === true ||
+      (activeAnn?.impactFx !== false &&
+        settings.autoImpactFx !== false &&
+        (activeMove!.isCheckmate ||
+          effectiveBadge === 'brilliant' ||
+          effectiveBadge === 'blunder')));
+
+  let shakeX = 0;
+  let shakeY = 0;
+  if (triggerImpact && activeSlot && !inViralHook && !inIntro && !inOutro && !activeTransition && !inPuzzleFreeze) {
+    const glideDur = activeSlot.glideEndSec - activeSlot.moveBeginSec;
+    const landTime = activeSlot.moveBeginSec + glideDur * 0.92;
+    const timeSinceLand = timeSec - landTime;
+    if (timeSinceLand >= 0 && timeSinceLand < 0.34) {
+      const decay = 1 - timeSinceLand / 0.34;
+      const amp = (activeMove?.isCheckmate ? 6.5 : 4.2) * scale * decay;
+      shakeX = Math.sin(timeSinceLand * 58) * amp;
+      shakeY = Math.cos(timeSinceLand * 47) * amp * 0.75;
+    }
+  }
+
+  // Brand mark & clean header chrome (omitted in Clean Focus Mode)
+  const isMultiGame = timeline.chapters.length > 1;
+  if (!settings.cleanFocusMode) {
+    ctx.save();
+    ctx.font = `700 ${Math.round(15 * scale)}px "Outfit", sans-serif`;
+    ctx.fillStyle = 'rgba(243, 244, 246, 0.72)';
+    ctx.textAlign = 'left';
+    ctx.fillText('SilentMate', Math.round(28 * scale), Math.round(30 * scale));
+    ctx.font = `500 ${Math.round(12 * scale)}px "IBM Plex Sans Arabic", "Plus Jakarta Sans", sans-serif`;
+    ctx.fillStyle = 'rgba(212, 168, 83, 0.85)';
+    const headerSub = isMultiGame
+      ? `GAME ${activeChapterIdx + 1}/${timeline.chapters.length} · ${settings.tournamentName}`.slice(0, 42)
+      : settings.tournamentName.slice(0, 34);
+    ctx.fillText(headerSub, Math.round(122 * scale), Math.round(30 * scale));
+
+    if (settings.channelWatermark && settings.channelWatermark.trim() && settings.logoMode !== 'floating') {
+      const wm = settings.channelWatermark.trim().slice(0, 32);
+      ctx.textAlign = 'right';
+      ctx.direction = hasArabicChars(wm) ? 'rtl' : 'ltr';
+      ctx.font = `700 ${Math.round(14 * scale)}px "IBM Plex Sans Arabic", "Outfit", sans-serif`;
+      ctx.fillStyle = 'rgba(255, 255, 255, 0.78)';
+      ctx.fillText(wm, width - Math.round(28 * scale), Math.round(30 * scale));
+    }
+    ctx.restore();
+  } else {
+    ctx.save();
+    ctx.strokeStyle = 'rgba(212, 168, 83, 0.22)';
+    ctx.lineWidth = Math.max(1.5, 2 * scale);
+    ctx.strokeRect(
+      Math.round(8 * scale),
+      Math.round(8 * scale),
+      width - Math.round(16 * scale),
+      height - Math.round(16 * scale)
+    );
+    ctx.restore();
+  }
+
+  // 3. Draw Board Outer Frame (layered soft drop shadow without heavy CPU Gaussian blur)
+  const renderBoardX = boardX + shakeX;
+  const renderBoardY = boardY + shakeY;
+
+  ctx.save();
+  for (let s = 3; s >= 1; s--) {
+    const expand = s * 5 * scale;
+    ctx.fillStyle = s === 3 ? 'rgba(0, 0, 0, 0.16)' : s === 2 ? 'rgba(0, 0, 0, 0.24)' : 'rgba(0, 0, 0, 0.34)';
+    drawRoundedRect(
+      ctx,
+      renderBoardX - framePad - expand * 0.5,
+      renderBoardY - framePad + expand * 0.45,
+      boardSize + framePad * 2 + expand,
+      boardSize + framePad * 2 + expand,
+      cornerR + 4 + expand * 0.3
+    );
+    ctx.fill();
+  }
+  ctx.fillStyle = boardTheme.frameColor;
+  drawRoundedRect(
+    ctx,
+    renderBoardX - framePad,
+    renderBoardY - framePad,
+    boardSize + framePad * 2,
+    boardSize + framePad * 2,
+    cornerR + 4
+  );
+  ctx.fill();
+  ctx.restore();
+
+  ctx.save();
+  ctx.strokeStyle = 'rgba(255, 255, 255, 0.12)';
+  ctx.lineWidth = Math.max(1, 1.5 * scale);
+  drawRoundedRect(
+    ctx,
+    renderBoardX - framePad,
+    renderBoardY - framePad,
+    boardSize + framePad * 2,
+    boardSize + framePad * 2,
+    cornerR + 4
+  );
+  ctx.stroke();
+  ctx.restore();
+
+  // Compute Zoom Scale & Clamped Pan inside Chessboard Viewport
+  let desiredZoom = activeAnn?.zoomScale ?? 1;
+  if (
+    !inPuzzleFreeze &&
+    !inGhostReplay &&
+    activeAnn?.zoomScale === undefined &&
+    settings.autoCameraZoom &&
+    visibleMove &&
+    (visibleMove.isCheckmate || effectiveBadge === 'brilliant' || effectiveBadge === 'blunder')
+  ) {
+    desiredZoom = 1.3;
+  }
+  const zoomEnabled =
+    !inViralHook &&
+    !inIntro &&
+    !inOutro &&
+    !activeTransition &&
+    !inPuzzleFreeze &&
+    !inGhostReplay &&
+    desiredZoom > 1.02 &&
+    activeMove;
+  let zoomNow = 1;
+  let zoomPanX = 0;
+  let zoomPanY = 0;
+
+  if (zoomEnabled && activeMove) {
+    const slotFrac = slotTotal > 0 ? slotElapsed / slotTotal : 1;
+    const rampIn = easeInOutCubic(Math.min(1, slotFrac / 0.28));
+    const rampOut = slotFrac > 0.85 ? easeInOutCubic((1 - slotFrac) / 0.15) : 1;
+    const zoomEnv = Math.min(rampIn, rampOut);
+    zoomNow = 1 + (desiredZoom - 1) * zoomEnv;
+
+    const targetSq =
+      activeAnn?.zoomTarget && /^[a-h][1-8]$/.test(activeAnn.zoomTarget)
+        ? activeAnn.zoomTarget
+        : activeMove.to;
+    const tg = squareToGrid(targetSq, settings.boardFlipped);
+    const bxMid = renderBoardX + boardSize / 2;
+    const byMid = renderBoardY + boardSize / 2;
+    const tx = renderBoardX + (tg.col + 0.5) * squareSize;
+    const ty = renderBoardY + (tg.row + 0.5) * squareSize;
+    const maxShift = (boardSize * (zoomNow - 1)) / 2;
+    zoomPanX = Math.max(-maxShift, Math.min(maxShift, (bxMid - tx) * zoomNow));
+    zoomPanY = Math.max(-maxShift, Math.min(maxShift, (byMid - ty) * zoomNow));
+  }
+
+  // 4. Clip inner chessboard and apply optional zoom transform
+  ctx.save();
+  drawRoundedRect(ctx, renderBoardX, renderBoardY, boardSize, boardSize, Math.max(2, cornerR - 2));
+  ctx.clip();
+
+  if (zoomNow > 1.005) {
+    const bxMid = renderBoardX + boardSize / 2;
+    const byMid = renderBoardY + boardSize / 2;
+    ctx.translate(bxMid + zoomPanX, byMid + zoomPanY);
+    ctx.scale(zoomNow, zoomNow);
+    ctx.translate(-bxMid, -byMid);
+  }
+
+  for (let r = 0; r < 8; r++) {
+    for (let c = 0; c < 8; c++) {
+      const isLight = (r + c) % 2 === 0;
+      ctx.fillStyle = isLight ? boardTheme.lightSquare : boardTheme.darkSquare;
+      ctx.fillRect(
+        renderBoardX + c * squareSize,
+        renderBoardY + r * squareSize,
+        squareSize + 0.6,
+        squareSize + 0.6
+      );
+    }
+  }
+
+  // Last move highlight
+  if (visibleMove && !inViralHook && !inIntro && !activeTransition) {
+    const fromGrid = squareToGrid(visibleMove.from, settings.boardFlipped);
+    const toGrid = squareToGrid(visibleMove.to, settings.boardFlipped);
+    ctx.fillStyle = boardTheme.highlightFrom;
+    ctx.fillRect(
+      renderBoardX + fromGrid.col * squareSize,
+      renderBoardY + fromGrid.row * squareSize,
+      squareSize,
+      squareSize
+    );
+    ctx.fillStyle = boardTheme.highlightTo;
+    ctx.fillRect(
+      renderBoardX + toGrid.col * squareSize,
+      renderBoardY + toGrid.row * squareSize,
+      squareSize,
+      squareSize
+    );
+  }
+
+  // Custom Square Highlights
+  if (activeAnn?.highlights?.length && !inViralHook && !inIntro && !activeTransition && !inPuzzleFreeze) {
+    for (const hl of activeAnn.highlights) {
+      if (!/^[a-h][1-8]$/.test(hl.square)) continue;
+      const hg = squareToGrid(hl.square, settings.boardFlipped);
+      ctx.fillStyle = SQUARE_HIGHLIGHT_COLORS[hl.color] || SQUARE_HIGHLIGHT_COLORS.gold;
+      ctx.fillRect(
+        renderBoardX + hg.col * squareSize,
+        renderBoardY + hg.row * squareSize,
+        squareSize,
+        squareSize
+      );
+    }
+  }
+
+  // Viral X-Ray King Attack Heatmap
+  if (settings.showAttackHeatmap && !inViralHook && !inIntro && !activeTransition) {
+    const targetKingColor: 'w' | 'b' =
+      visibleMove && (visibleMove.isCheck || visibleMove.isCheckmate || visibleMove.analysis?.isSacrifice)
+        ? visibleMove.color === 'w'
+          ? 'b'
+          : 'w'
+        : visibleMove?.color || 'b';
+    drawXRayAttackHeatmap(
+      ctx,
+      currentBoardFen,
+      targetKingColor,
+      renderBoardX,
+      renderBoardY,
+      squareSize,
+      settings.boardFlipped,
+      timeSec
+    );
+  }
+
+  // Coordinates
+  if (settings.showCoordinates) {
+    ctx.font = `600 ${Math.round(10 * scale)}px "JetBrains Mono", monospace`;
+    for (let i = 0; i < 8; i++) {
+      const fileLabel = String.fromCharCode(97 + (settings.boardFlipped ? 7 - i : i));
+      const rankLabel = String(settings.boardFlipped ? i + 1 : 8 - i);
+      const isBottomLight = (7 + i) % 2 === 0;
+      ctx.fillStyle = isBottomLight ? boardTheme.coordLight : boardTheme.coordDark;
+      ctx.textAlign = 'right';
+      ctx.fillText(
+        fileLabel,
+        renderBoardX + (i + 1) * squareSize - 4 * scale,
+        renderBoardY + boardSize - 4 * scale
+      );
+
+      const isLeftLight = i % 2 === 0;
+      ctx.fillStyle = isLeftLight ? boardTheme.coordLight : boardTheme.coordDark;
+      ctx.textAlign = 'left';
+      ctx.fillText(rankLabel, renderBoardX + 4 * scale, renderBoardY + i * squareSize + 12 * scale);
+    }
+  }
+
+  // 5. Check / Checkmate King danger halo
+  const piecesBefore = activeMove
+    ? fenToPiecesMap(activeMove.beforeFen)
+    : fenToPiecesMap(chapterInitFen);
+  const piecesAfter = activeMove ? fenToPiecesMap(activeMove.afterFen) : piecesBefore;
+
+  if (
+    !inViralHook &&
+    !inIntro &&
+    !activeTransition &&
+    !inPuzzleFreeze &&
+    activeMove &&
+    (activeMove.isCheck || activeMove.isCheckmate) &&
+    moveLocalT > 0.7
+  ) {
+    const targetColor: PieceColor = activeMove.color === 'w' ? 'b' : 'w';
+    let kingSq: string | null = null;
+    for (const [sq, p] of piecesAfter.entries()) {
+      if (p.type === 'k' && p.color === targetColor) {
+        kingSq = sq;
+        break;
+      }
+    }
+    if (kingSq) {
+      const kg = squareToGrid(kingSq, settings.boardFlipped);
+      const cx = renderBoardX + (kg.col + 0.5) * squareSize;
+      const cy = renderBoardY + (kg.row + 0.5) * squareSize;
+      const pulse = activeMove.isCheckmate ? 0.85 + 0.15 * Math.sin(timeSec * 8) : 0.85;
+      const rg = ctx.createRadialGradient(cx, cy, squareSize * 0.08, cx, cy, squareSize * 0.6 * pulse);
+      rg.addColorStop(0, 'rgba(239, 68, 68, 0.92)');
+      rg.addColorStop(1, 'rgba(239, 68, 68, 0)');
+      ctx.fillStyle = rg;
+      ctx.fillRect(
+        renderBoardX + kg.col * squareSize,
+        renderBoardY + kg.row * squareSize,
+        squareSize,
+        squareSize
+      );
+    }
+  }
+
+  // 6. Render Pieces with Smooth Animation Interpolation
+  if (inViralHook || inIntro || activeTransition || inPuzzleFreeze || !activeMove || moveLocalT >= 1) {
+    const map =
+      inViralHook || inIntro || activeTransition || inPuzzleFreeze
+        ? fenToPiecesMap(currentBoardFen)
+        : activeMove
+        ? piecesAfter
+        : piecesBefore;
+    for (const [sq, p] of map.entries()) {
+      const g = squareToGrid(sq, settings.boardFlipped);
+      drawChessPieceOnCanvas(
+        ctx,
+        p.type,
+        p.color,
+        renderBoardX + g.col * squareSize,
+        renderBoardY + g.row * squareSize,
+        squareSize,
+        settings.pieceTheme,
+        1
+      );
+    }
+  } else {
+    const castleRook =
+      activeMove.isCastleKingside || activeMove.isCastleQueenside
+        ? getRookCastleSquares(activeMove.color, activeMove.isCastleKingside)
+        : null;
+    const epSq = activeMove.isEnPassant ? getEnPassantCapturedSquare(activeMove) : null;
+
+    for (const [sq, p] of piecesBefore.entries()) {
+      if (sq === activeMove.from) continue;
+      if (castleRook && sq === castleRook.from) continue;
+      if (sq === activeMove.to || (epSq && sq === epSq)) {
+        const g = squareToGrid(sq, settings.boardFlipped);
+        const fade = Math.max(0, 1 - easedT * 1.45);
+        if (fade > 0.02) {
+          drawChessPieceOnCanvas(
+            ctx,
+            p.type,
+            p.color,
+            renderBoardX + g.col * squareSize,
+            renderBoardY + g.row * squareSize,
+            squareSize,
+            settings.pieceTheme,
+            fade
+          );
+        }
+        continue;
+      }
+      const g = squareToGrid(sq, settings.boardFlipped);
+      drawChessPieceOnCanvas(
+        ctx,
+        p.type,
+        p.color,
+        renderBoardX + g.col * squareSize,
+        renderBoardY + g.row * squareSize,
+        squareSize,
+        settings.pieceTheme,
+        1
+      );
+    }
+
+    if (castleRook) {
+      const rf = squareToGrid(castleRook.from, settings.boardFlipped);
+      const rt = squareToGrid(castleRook.to, settings.boardFlipped);
+      const rx = renderBoardX + (rf.col + (rt.col - rf.col) * easedT) * squareSize;
+      const ry = renderBoardY + (rf.row + (rt.row - rf.row) * easedT) * squareSize;
+      drawChessPieceOnCanvas(ctx, 'r', activeMove.color, rx, ry, squareSize, settings.pieceTheme, 1);
+    }
+
+    const fromG = squareToGrid(activeMove.from, settings.boardFlipped);
+    const toG = squareToGrid(activeMove.to, settings.boardFlipped);
+    const mx = renderBoardX + (fromG.col + (toG.col - fromG.col) * easedT) * squareSize;
+    const my = renderBoardY + (fromG.row + (toG.row - fromG.row) * easedT) * squareSize;
+
+    const lift = 1 + Math.sin(easedT * Math.PI) * 0.06;
+    const drawPieceType: PieceType =
+      activeMove.promotion && easedT > 0.85 ? activeMove.promotion : activeMove.piece;
+    const offset = (squareSize * (lift - 1)) / 2;
+
+    drawChessPieceOnCanvas(
+      ctx,
+      drawPieceType,
+      activeMove.color,
+      mx - offset,
+      my - offset,
+      squareSize * lift,
+      settings.pieceTheme,
+      1
+    );
+
+    if ((activeMove.captured || triggerImpact) && easedT > 0.72) {
+      const ringProgress = (easedT - 0.72) / 0.28;
+      ctx.save();
+      ctx.strokeStyle =
+        effectiveBadge === 'blunder'
+          ? '#F87171'
+          : effectiveBadge === 'brilliant'
+          ? '#22D3EE'
+          : tpl.accentColor;
+      ctx.globalAlpha = (1 - ringProgress) * 0.78;
+      ctx.lineWidth = 3 * scale;
+      ctx.beginPath();
+      ctx.arc(
+        renderBoardX + (toG.col + 0.5) * squareSize,
+        renderBoardY + (toG.row + 0.5) * squareSize,
+        squareSize * (0.25 + ringProgress * 0.42),
+        0,
+        Math.PI * 2
+      );
+      ctx.stroke();
+      ctx.restore();
+    }
+  }
+
+  // What-If Ghost Replay (Blunder/Missed Win best-move ghostly demonstration)
+  if (inGhostReplay && activeMove?.analysis?.bestMoveUci && activeMove.analysis.bestMoveUci.length >= 4) {
+    const bestFrom = activeMove.analysis.bestMoveUci.slice(0, 2);
+    const bestTo = activeMove.analysis.bestMoveUci.slice(2, 4);
+    const ghostPiece = piecesBefore.get(bestFrom);
+    drawCanvasBoardArrow(
+      ctx,
+      { from: bestFrom, to: bestTo, color: 'green', dashed: true, label: '✓' },
+      renderBoardX,
+      renderBoardY,
+      squareSize,
+      settings.boardFlipped,
+      0.92
+    );
+    if (ghostPiece && /^[a-h][1-8]$/.test(bestFrom) && /^[a-h][1-8]$/.test(bestTo)) {
+      const gf = squareToGrid(bestFrom, settings.boardFlipped);
+      const gt = squareToGrid(bestTo, settings.boardFlipped);
+      const ge = easeInOutCubic(ghostLocalT);
+      const gx = renderBoardX + (gf.col + (gt.col - gf.col) * ge) * squareSize;
+      const gy = renderBoardY + (gf.row + (gt.row - gf.row) * ge) * squareSize;
+
+      ctx.save();
+      ctx.shadowColor = '#10B981';
+      ctx.shadowBlur = 16 * scale;
+      drawChessPieceOnCanvas(
+        ctx,
+        ghostPiece.type,
+        ghostPiece.color,
+        gx,
+        gy,
+        squareSize,
+        settings.pieceTheme,
+        0.68
+      );
+      ctx.restore();
+    }
+  }
+
+  // Spotlight Focus Dimming around active square
+  if (activeAnn?.spotlight && visibleMove && !inViralHook && !inIntro && !activeTransition && !inOutro && !inPuzzleFreeze) {
+    const focusSq =
+      activeAnn.zoomTarget && /^[a-h][1-8]$/.test(activeAnn.zoomTarget)
+        ? activeAnn.zoomTarget
+        : visibleMove.to;
+    const fg = squareToGrid(focusSq, settings.boardFlipped);
+    const fx = renderBoardX + (fg.col + 0.5) * squareSize;
+    const fy = renderBoardY + (fg.row + 0.5) * squareSize;
+    ctx.save();
+    const spot = ctx.createRadialGradient(fx, fy, squareSize * 0.75, fx, fy, squareSize * 2.8);
+    spot.addColorStop(0, 'rgba(0, 0, 0, 0)');
+    spot.addColorStop(1, 'rgba(4, 6, 10, 0.58)');
+    ctx.fillStyle = spot;
+    ctx.fillRect(renderBoardX, renderBoardY, boardSize, boardSize);
+    ctx.restore();
+  }
+
+  // Tactical Video Arrows (Manual + Optional Auto Engine Arrows)
+  if (!inPuzzleFreeze && !inGhostReplay && visibleMove && !inViralHook && !inIntro && !activeTransition && moveLocalT >= 0.72) {
+    const arrowAlpha = Math.min(1, (moveLocalT - 0.72) / 0.25);
+    const combinedArrows: BoardArrow[] = [];
+    if (settings.autoEngineArrows !== false) {
+      combinedArrows.push(...buildAutoVideoArrowsForMove(visibleMove));
+    }
+    if (activeAnn?.arrows?.length) {
+      combinedArrows.push(...activeAnn.arrows);
+    }
+    for (const arr of combinedArrows) {
+      drawCanvasBoardArrow(
+        ctx,
+        arr,
+        renderBoardX,
+        renderBoardY,
+        squareSize,
+        settings.boardFlipped,
+        arrowAlpha
+      );
+    }
+  }
+
+  // On-Board Circular Corner Badge (!! / ! / ?? / ? / ★ / ⚡)
+  if (
+    !inPuzzleFreeze &&
+    settings.showBoardBadges !== false &&
+    visibleMove &&
+    effectiveBadge &&
+    !inViralHook &&
+    !inIntro &&
+    !activeTransition &&
+    moveLocalT >= 0.76
+  ) {
+    const popProgress = Math.min(1, (moveLocalT - 0.76) / 0.22);
+    drawOnBoardCornerBadge(
+      ctx,
+      visibleMove.to,
+      effectiveBadge,
+      renderBoardX,
+      renderBoardY,
+      squareSize,
+      settings.boardFlipped,
+      popProgress
+    );
+  }
+
+  ctx.restore(); // End board clip & zoom transform
+
+  const activeStoryAnchor = timeline.storyAnchors.find(
+    (a) => timeSec >= a.startSec - 0.001 && timeSec < a.endSec
+  );
+
+  // Determine commentary text for Dedicated Panel vs Optional Board Overlay
+  const placement = settings.captionPlacement || 'panel';
+  let commentaryTitle = 'SILENTMATE COMMENTARY';
+  let commentaryBody = '';
+  let commentaryStyle: 'dark' | 'gold' | 'crimson' = settings.captionBgStyle || 'dark';
+  let countdownPill: string | undefined;
+
+  if (inGhostReplay && activeMove?.analysis?.bestMoveSan) {
+    commentaryTitle = 'WHAT IF? BETTER MOVE';
+    commentaryBody = `Stronger was ${activeMove.analysis.bestMoveSan} instead of ${activeMove.san}!`;
+    commentaryStyle = 'gold';
+  } else if (inPuzzleFreeze && activeMove) {
+    const toMoveSide = activeMove.color === 'w' ? 'White to move' : 'Black to move';
+    commentaryTitle = `PUZZLE HOOK · ${toMoveSide.toUpperCase()}`;
+    commentaryBody =
+      settings.puzzlePrompt?.trim() ||
+      `Can you spot the critical continuation here? Solution in ${puzzleRemainingSec}...`;
+    commentaryStyle = 'gold';
+    countdownPill = `${puzzleRemainingSec}s`;
+  } else if (activeAnn?.caption?.trim() && visibleMove && !inViralHook && !inIntro && !inOutro && !activeTransition) {
+    commentaryTitle = `${visibleMove.moveNumber}${visibleMove.color === 'w' ? '.' : '...'} ${visibleMove.san}`;
+    commentaryBody = activeAnn.caption.trim();
+  } else if (
+    activeStoryAnchor &&
+    activeStoryAnchor.phase !== 'intro' &&
+    activeStoryAnchor.phase !== 'outro' &&
+    activeStoryAnchor.text.trim() &&
+    !inViralHook &&
+    !inIntro &&
+    !inOutro &&
+    !activeTransition
+  ) {
+    commentaryTitle = activeStoryAnchor.title.trim() || commentaryTitle;
+    commentaryBody = activeStoryAnchor.text.trim();
+    if (activeStoryAnchor.phase === 'tactic') {
+      commentaryStyle = 'gold';
+    }
+  } else if (
+    settings.showOpeningToast !== false &&
+    visibleMove &&
+    visibleMove.ply <= 8 &&
+    !inViralHook &&
+    !inIntro &&
+    !inOutro &&
+    !activeTransition &&
+    activeGame.openingName
+  ) {
+    commentaryTitle = `OPENING · ${activeGame.eco}`;
+    commentaryBody = activeGame.openingName;
+  } else if (settings.guessTheEloMode && !inViralHook && !inIntro && !inOutro && !activeTransition) {
+    commentaryTitle = 'GUESS THE ELO!';
+    commentaryBody = `Options: ${settings.guessTheEloChoices || '800 · 1500 · 2400'} — Revealed at the end!`;
+    commentaryStyle = 'gold';
+  }
+
+  // Optional On-Board Overlay (only when user explicitly picks overlay mode)
+  if (placement === 'overlay' && commentaryBody && !inViralHook && !inIntro && !inOutro && !activeTransition) {
+    const capAlpha = inPuzzleFreeze || inGhostReplay ? 1 : Math.min(1, slotElapsed / 0.2);
+    drawCaptionCallout(
+      ctx,
+      commentaryBody,
+      activeAnn?.captionPosition || 'bottom',
+      commentaryStyle,
+      boardX,
+      boardY,
+      boardSize,
+      scale,
+      tpl.accentColor,
+      capAlpha
+    );
+  }
+
+  // 7. Evaluation Bar
+  if (settings.showEvalBar) {
+    if (isVertical || isSquare) {
+      const barH = Math.round(10 * scale);
+      const barY = boardY - framePad - barH - Math.round(8 * scale);
+      ctx.save();
+      drawRoundedRect(ctx, boardX, barY, boardSize, barH, barH / 2);
+      ctx.fillStyle = '#1E2430';
+      ctx.fill();
+      ctx.clip();
+      ctx.fillStyle = '#F3F4F6';
+      ctx.fillRect(boardX, barY, (boardSize * whitePct) / 100, barH);
+      ctx.restore();
+    } else {
+      const barW = Math.round(18 * scale);
+      const barX = boardX - framePad - barW - Math.round(10 * scale);
+      ctx.save();
+      drawRoundedRect(ctx, barX, boardY, barW, boardSize, 4 * scale);
+      ctx.fillStyle = '#181C26';
+      ctx.fill();
+      ctx.clip();
+      const whiteH = (boardSize * whitePct) / 100;
+      const whiteTop = settings.boardFlipped ? boardY : boardY + boardSize - whiteH;
+      ctx.fillStyle = '#F1F5F9';
+      ctx.fillRect(barX, whiteTop, barW, whiteH);
+      ctx.restore();
+
+      ctx.save();
+      ctx.font = `600 ${Math.round(10 * scale)}px "JetBrains Mono", monospace`;
+      ctx.fillStyle = '#D1D5DB';
+      ctx.textAlign = 'center';
+      ctx.fillText(formatEval(currentEvalCp, currentEvalMate), barX + barW / 2, boardY - 12 * scale);
+      ctx.restore();
+    }
+  }
+
+  // 8. Player Cards & Telemetry Panels (Multi-game + Guess-the-Elo aware)
+  const rawWhiteName = isMultiGame ? activeGame.headers.White : settings.whiteName;
+  const rawBlackName = isMultiGame ? activeGame.headers.Black : settings.blackName;
+  const rawWhiteRating = isMultiGame ? activeGame.headers.WhiteElo : settings.whiteRating;
+  const rawBlackRating = isMultiGame ? activeGame.headers.BlackElo : settings.blackRating;
+
+  const maskElo = Boolean(settings.guessTheEloMode) && !inOutro;
+  const dispWhiteName = maskElo ? 'White Player' : rawWhiteName;
+  const dispBlackName = maskElo ? 'Black Player' : rawBlackName;
+  const dispWhiteRating = maskElo ? '???' : rawWhiteRating;
+  const dispBlackRating = maskElo ? '???' : rawBlackRating;
+
+  const chapterWhiteUrl = isMultiGame
+    ? findLocalPlayerPortrait(rawWhiteName)?.imageUrl
+    : undefined;
+  const chapterBlackUrl = isMultiGame
+    ? findLocalPlayerPortrait(rawBlackName)?.imageUrl
+    : undefined;
+  const resolvedWhiteAvatar =
+    (chapterWhiteUrl ? imageCache.get(chapterWhiteUrl) || null : null) ||
+    (isMultiGame && rawWhiteName !== settings.whiteName ? null : assets.whiteAvatar);
+  const resolvedBlackAvatar =
+    (chapterBlackUrl ? imageCache.get(chapterBlackUrl) || null : null) ||
+    (isMultiGame && rawBlackName !== settings.blackName ? null : assets.blackAvatar);
+
+  const topPlayer = settings.boardFlipped
+    ? {
+        name: dispWhiteName,
+        rating: dispWhiteRating,
+        isWhite: true,
+        avatar: maskElo ? null : resolvedWhiteAvatar,
+        clock: whiteClock,
+        captured: material?.capturedByWhite || [],
+        matAdv: material?.whiteAdv || 0,
+      }
+    : {
+        name: dispBlackName,
+        rating: dispBlackRating,
+        isWhite: false,
+        avatar: maskElo ? null : resolvedBlackAvatar,
+        clock: blackClock,
+        captured: material?.capturedByBlack || [],
+        matAdv: material?.blackAdv || 0,
+      };
+  const bottomPlayer = settings.boardFlipped
+    ? {
+        name: dispBlackName,
+        rating: dispBlackRating,
+        isWhite: false,
+        avatar: maskElo ? null : resolvedBlackAvatar,
+        clock: blackClock,
+        captured: material?.capturedByBlack || [],
+        matAdv: material?.blackAdv || 0,
+      }
+    : {
+        name: dispWhiteName,
+        rating: dispWhiteRating,
+        isWhite: true,
+        avatar: maskElo ? null : resolvedWhiteAvatar,
+        clock: whiteClock,
+        captured: material?.capturedByWhite || [],
+        matAdv: material?.whiteAdv || 0,
+      };
+
+  const badgeObj = effectiveBadge ? getClassificationBadge(effectiveBadge) : null;
+  const displayHeadline = isMultiGame ? activeChapter?.title || activeGame.title : settings.videoTitle;
+
+  if (isVertical || isSquare) {
+    const cardW = boardSize;
+    const cardH = Math.round((isVertical ? 48 : 42) * scale);
+    const topY =
+      boardY - framePad - cardH - (settings.showEvalBar ? Math.round(24 * scale) : Math.round(12 * scale));
+    drawPlayerCard(
+      ctx,
+      boardX,
+      topY,
+      cardW,
+      cardH,
+      topPlayer.name,
+      topPlayer.rating,
+      topPlayer.isWhite,
+      scale,
+      tpl.accentColor,
+      topPlayer.avatar,
+      topPlayer.clock,
+      topPlayer.captured,
+      topPlayer.matAdv
+    );
+
+    const botY = boardY + boardSize + framePad + Math.round(12 * scale);
+    drawPlayerCard(
+      ctx,
+      boardX,
+      botY,
+      cardW,
+      cardH,
+      bottomPlayer.name,
+      bottomPlayer.rating,
+      bottomPlayer.isWhite,
+      scale,
+      tpl.accentColor,
+      bottomPlayer.avatar,
+      bottomPlayer.clock,
+      bottomPlayer.captured,
+      bottomPlayer.matAdv
+    );
+
+    if (isVertical) {
+      ctx.save();
+      ctx.font = `700 ${Math.round(23 * scale)}px "IBM Plex Sans Arabic", "Outfit", sans-serif`;
+      ctx.fillStyle = '#F9FAFB';
+      ctx.textAlign = 'center';
+      ctx.fillText(displayHeadline.slice(0, 32), width / 2, Math.round(82 * scale));
+      ctx.font = `500 ${Math.round(13.5 * scale)}px "Plus Jakarta Sans", sans-serif`;
+      ctx.fillStyle = tpl.accentColor;
+      const subLine = isMultiGame
+        ? `Game ${activeChapterIdx + 1}/${timeline.chapters.length} · ${activeGame.openingName}`
+        : activeGame.openingName;
+      ctx.fillText(subLine.slice(0, 42), width / 2, Math.round(110 * scale));
+      ctx.restore();
+    }
+
+    let nextY = botY + cardH + Math.round(12 * scale);
+    if (settings.showHeartbeatMeter && isVertical) {
+      const hbH = Math.round(32 * scale);
+      drawHeartbeatWidget(ctx, boardX, nextY, boardSize, hbH, dynamicBpm, tpl.accentColor, scale, timeSec);
+      nextY += hbH + Math.round(10 * scale);
+    }
+
+    if (settings.showMoveBanner && !isSquare) {
+      const banH = Math.round(52 * scale);
+      drawMoveBanner(
+        ctx,
+        boardX,
+        nextY,
+        boardSize,
+        banH,
+        visibleMove,
+        effectiveBadge,
+        activeGame.moves.length,
+        scale,
+        tpl.accentColor
+      );
+      nextY += banH + Math.round(12 * scale);
+    }
+
+    // Dedicated Commentary Card cleanly OUTSIDE chessboard bottom
+    if (placement === 'panel' && commentaryBody && !inViralHook && !inIntro && !inOutro && !activeTransition) {
+      const availH = height - nextY - Math.round(18 * scale);
+      const commH = Math.min(Math.round(isVertical ? 132 * scale : 94 * scale), availH);
+      if (commH >= 48 * scale) {
+        drawDedicatedCommentaryCard(
+          ctx,
+          boardX,
+          nextY,
+          boardSize,
+          commH,
+          commentaryTitle,
+          commentaryBody,
+          commentaryStyle,
+          badgeObj,
+          tpl.accentColor,
+          scale,
+          inPuzzleFreeze || inGhostReplay ? 1 : Math.min(1, slotElapsed / 0.2),
+          countdownPill
+        );
+      }
+    }
+  } else {
+    // 16:9 WIDESCREEN RIGHT STUDIO COLUMN
+    const panelX = boardX + boardSize + framePad + Math.round(32 * scale);
+    const panelW = width - panelX - Math.round(38 * scale);
+
+    ctx.save();
+    ctx.font = `700 ${Math.round(25 * scale)}px "IBM Plex Sans Arabic", "Outfit", sans-serif`;
+    ctx.fillStyle = '#F9FAFB';
+    ctx.textAlign = hasArabicChars(displayHeadline) ? 'right' : 'left';
+    ctx.direction = hasArabicChars(displayHeadline) ? 'rtl' : 'ltr';
+    ctx.fillText(
+      displayHeadline.slice(0, 28),
+      hasArabicChars(displayHeadline) ? panelX + panelW : panelX,
+      boardY + Math.round(24 * scale)
+    );
+    ctx.direction = 'ltr';
+    ctx.textAlign = 'left';
+    ctx.font = `500 ${Math.round(13.5 * scale)}px "Plus Jakarta Sans", sans-serif`;
+    ctx.fillStyle = tpl.accentColor;
+    const subTxt = isMultiGame
+      ? `Game ${activeChapterIdx + 1}/${timeline.chapters.length} · ${activeGame.eco} · ${activeGame.openingName}`
+      : `${activeGame.eco} · ${activeGame.openingName}`;
+    ctx.fillText(subTxt.slice(0, 46), panelX, boardY + Math.round(48 * scale));
+    ctx.restore();
+
+    const cardH = Math.round(54 * scale);
+    drawPlayerCard(
+      ctx,
+      panelX,
+      boardY + Math.round(64 * scale),
+      panelW,
+      cardH,
+      topPlayer.name,
+      topPlayer.rating,
+      topPlayer.isWhite,
+      scale,
+      tpl.accentColor,
+      topPlayer.avatar,
+      topPlayer.clock,
+      topPlayer.captured,
+      topPlayer.matAdv
+    );
+    drawPlayerCard(
+      ctx,
+      panelX,
+      boardY + Math.round(126 * scale),
+      panelW,
+      cardH,
+      bottomPlayer.name,
+      bottomPlayer.rating,
+      bottomPlayer.isWhite,
+      scale,
+      tpl.accentColor,
+      bottomPlayer.avatar,
+      bottomPlayer.clock,
+      bottomPlayer.captured,
+      bottomPlayer.matAdv
+    );
+
+    let cursorY = boardY + Math.round(192 * scale);
+    if (settings.showMoveBanner) {
+      const banH = Math.round(60 * scale);
+      drawMoveBanner(
+        ctx,
+        panelX,
+        cursorY,
+        panelW,
+        banH,
+        visibleMove,
+        effectiveBadge,
+        activeGame.moves.length,
+        scale,
+        tpl.accentColor
+      );
+      cursorY += banH + Math.round(10 * scale);
+    }
+
+    if (settings.showHeartbeatMeter) {
+      const hbH = Math.round(34 * scale);
+      drawHeartbeatWidget(ctx, panelX, cursorY, panelW, hbH, dynamicBpm, tpl.accentColor, scale, timeSec);
+      cursorY += hbH + Math.round(10 * scale);
+    }
+
+    const panelBottom = boardY + boardSize;
+    const remainingH = panelBottom - cursorY;
+
+    // Dedicated Commentary & Puzzle Zone in empty right space!
+    const hasCommentaryToShow =
+      placement === 'panel' &&
+      !inViralHook &&
+      !inIntro &&
+      !inOutro &&
+      !activeTransition &&
+      commentaryBody.length > 0;
+
+    if (hasCommentaryToShow && remainingH > 68 * scale) {
+      const commH =
+        settings.cleanFocusMode || remainingH < 185 * scale
+          ? remainingH
+          : Math.round(Math.min(134 * scale, remainingH * 0.48));
+      drawDedicatedCommentaryCard(
+        ctx,
+        panelX,
+        cursorY,
+        panelW,
+        commH,
+        commentaryTitle,
+        commentaryBody,
+        commentaryStyle,
+        badgeObj,
+        tpl.accentColor,
+        scale,
+        inPuzzleFreeze || inGhostReplay ? 1 : Math.min(1, slotElapsed / 0.2),
+        countdownPill
+      );
+      cursorY += commH + Math.round(10 * scale);
+    }
+
+    const telemetryH = panelBottom - cursorY;
+    if (!settings.cleanFocusMode && telemetryH > 72 * scale) {
+      ctx.save();
+      ctx.fillStyle = 'rgba(18, 21, 28, 0.85)';
+      ctx.strokeStyle = 'rgba(255, 255, 255, 0.08)';
+      ctx.lineWidth = 1;
+      drawRoundedRect(ctx, panelX, cursorY, panelW, telemetryH, 8 * scale);
+      ctx.fill();
+      ctx.stroke();
+
+      if (
+        tpl.layoutStyle === 'analysis' &&
+        activeGame.moves.some((m) => m.evalCp !== undefined || m.evalMate !== undefined)
+      ) {
+        drawMiniEvalGraph(
+          ctx,
+          panelX + 14 * scale,
+          cursorY + 26 * scale,
+          panelW - 28 * scale,
+          telemetryH - 38 * scale,
+          activeGame.moves,
+          visibleMoveIndex,
+          tpl.accentColor,
+          scale
+        );
+      } else {
+        drawMoveTicker(
+          ctx,
+          panelX + 16 * scale,
+          cursorY + 26 * scale,
+          panelW - 32 * scale,
+          telemetryH - 36 * scale,
+          activeGame.moves,
+          visibleMoveIndex,
+          tpl.accentColor,
+          scale
+        );
+      }
+      ctx.restore();
+    } else if (settings.cleanFocusMode && !hasCommentaryToShow && telemetryH > 72 * scale) {
+      ctx.save();
+      ctx.fillStyle = 'rgba(16, 20, 28, 0.65)';
+      ctx.strokeStyle = 'rgba(255, 255, 255, 0.06)';
+      drawRoundedRect(ctx, panelX, cursorY, panelW, telemetryH, 8 * scale);
+      ctx.fill();
+      ctx.stroke();
+      ctx.fillStyle = 'rgba(156, 163, 175, 0.65)';
+      ctx.font = `600 ${Math.round(13 * scale)}px "IBM Plex Sans Arabic", "Plus Jakarta Sans", sans-serif`;
+      ctx.textAlign = 'center';
+      ctx.textBaseline = 'middle';
+      ctx.fillText(settings.tournamentName.slice(0, 36), panelX + panelW / 2, cursorY + telemetryH / 2);
+      ctx.restore();
+    }
+  }
+
+  // 9. Progress Bar along bottom (hidden in Clean Focus Mode)
+  if (!settings.cleanFocusMode) {
+    ctx.save();
+    const prog = Math.min(1, Math.max(0, timeSec / timeline.totalDuration));
+    ctx.fillStyle = 'rgba(255, 255, 255, 0.1)';
+    ctx.fillRect(0, height - Math.round(4 * scale), width, Math.round(4 * scale));
+    ctx.fillStyle = tpl.accentColor;
+    ctx.fillRect(0, height - Math.round(4 * scale), width * prog, Math.round(4 * scale));
+    ctx.restore();
+  }
+
+  // 10A. Viral 3-Second Hook Slate
+  if (inViralHook) {
+    renderViralHookSlate(
+      ctx,
+      width,
+      height,
+      timeSec,
+      timeline.hookEnd,
+      settings.viralHookText || '',
+      timeline.chapters.length,
+      tpl.accentColor,
+      scale
+    );
+  }
+
+  // 10B. Intro Overlay Slate (with player portraits + synced AI intro narration card)
+  if (inIntro && timeline.introEnd > timeline.hookEnd) {
+    const introSpan = timeline.introEnd - timeline.hookEnd;
+    const introLocal = timeSec - timeline.hookEnd;
+    const introAlpha =
+      introLocal < 0.35
+        ? introLocal / 0.35
+        : introLocal > introSpan - 0.45
+        ? (introSpan - introLocal) / 0.45
+        : 1;
+    ctx.save();
+    ctx.globalAlpha = Math.max(0, Math.min(1, introAlpha));
+    ctx.fillStyle = 'rgba(8, 10, 15, 0.85)';
+    ctx.fillRect(0, 0, width, height);
+
+    ctx.textAlign = 'center';
+    ctx.fillStyle = tpl.accentColor;
+    ctx.font = `600 ${Math.round(14 * scale)}px "JetBrains Mono", monospace`;
+    ctx.fillText(
+      isMultiGame
+        ? `${settings.tournamentName.toUpperCase()} · ${timeline.chapters.length} GAMES`
+        : settings.tournamentName.toUpperCase(),
+      width / 2,
+      height * 0.28
+    );
+
+    ctx.fillStyle = '#FFFFFF';
+    ctx.font = `800 ${Math.round(40 * scale)}px "IBM Plex Sans Arabic", "Outfit", sans-serif`;
+    ctx.fillText(settings.videoTitle.slice(0, 34), width / 2, height * 0.37);
+
+    if (!settings.guessTheEloMode && (assets.whiteAvatar || assets.blackAvatar)) {
+      const r = Math.round(30 * scale);
+      const yAv = height * 0.49;
+      const drawIntroAv = (img: HTMLImageElement | null, cx: number, isW: boolean) => {
+        ctx.save();
+        ctx.beginPath();
+        ctx.arc(cx, yAv, r, 0, Math.PI * 2);
+        ctx.fillStyle = isW ? '#F3F4F6' : '#1F2937';
+        ctx.fill();
+        ctx.clip();
+        if (img) ctx.drawImage(img, cx - r, yAv - r, r * 2, r * 2);
+        ctx.restore();
+        ctx.beginPath();
+        ctx.arc(cx, yAv, r, 0, Math.PI * 2);
+        ctx.strokeStyle = tpl.accentColor;
+        ctx.lineWidth = 2 * scale;
+        ctx.stroke();
+      };
+      drawIntroAv(assets.whiteAvatar, width / 2 - 170 * scale, true);
+      drawIntroAv(assets.blackAvatar, width / 2 + 170 * scale, false);
+    }
+
+    const introWhite = settings.guessTheEloMode ? 'White (???)' : `${rawWhiteName} (${rawWhiteRating})`;
+    const introBlack = settings.guessTheEloMode ? 'Black (???)' : `${rawBlackName} (${rawBlackRating})`;
+
+    ctx.fillStyle = '#D1D5DB';
+    ctx.font = `600 ${Math.round(20 * scale)}px "Plus Jakarta Sans", sans-serif`;
+    ctx.fillText(
+      isMultiGame
+        ? `Game 1 / ${timeline.chapters.length}: ${introWhite}  vs  ${introBlack}`
+        : `${introWhite}  vs  ${introBlack}`,
+      width / 2,
+      height * (!settings.guessTheEloMode && (assets.whiteAvatar || assets.blackAvatar) ? 0.59 : 0.49)
+    );
+
+    ctx.fillStyle = 'rgba(212, 168, 83, 0.9)';
+    ctx.font = `500 ${Math.round(15 * scale)}px "Plus Jakarta Sans", sans-serif`;
+    ctx.fillText(
+      `${activeGame.eco} · ${activeGame.openingName}`,
+      width / 2,
+      height * (!settings.guessTheEloMode && (assets.whiteAvatar || assets.blackAvatar) ? 0.65 : 0.56)
+    );
+    ctx.restore();
+
+    if (activeStoryAnchor?.phase === 'intro' && activeStoryAnchor.text.trim()) {
+      const capW = Math.min(width * 0.88, 660 * scale);
+      const capH = Math.round(112 * scale);
+      const capX = (width - capW) / 2;
+      const capY = height - capH - Math.round(32 * scale);
+      drawDedicatedCommentaryCard(
+        ctx,
+        capX,
+        capY,
+        capW,
+        capH,
+        activeStoryAnchor.title.trim() || 'INTRO',
+        activeStoryAnchor.text.trim(),
+        'dark',
+        null,
+        tpl.accentColor,
+        scale,
+        Math.max(0, Math.min(1, introAlpha))
+      );
+    }
+  }
+
+  // 10C. Multi-Game Chapter Transition Slate
+  if (activeTransition) {
+    renderChapterTransitionSlate(
+      ctx,
+      width,
+      height,
+      activeTransition,
+      timeSec,
+      Boolean(settings.guessTheEloMode),
+      tpl.accentColor,
+      scale
+    );
+  }
+
+  // 11. Outro Result Card (with Guess-the-Elo Reveal + Multi-Game Series Score + AI Outro Caption)
+  if (inOutro && timeline.totalDuration > timeline.movesEnd) {
+    const outroElapsed = timeSec - timeline.movesEnd;
+    const fadeIn = Math.min(1, outroElapsed / 0.45);
+    const hasAnalyzed =
+      settings.showOutroSummary !== false && activeGame.moves.some((m) => Boolean(m.analysis));
+    const summary = hasAnalyzed ? computeGameAnalysisSummary(activeGame) : null;
+
+    ctx.save();
+    ctx.globalAlpha = fadeIn;
+    const cardW = Math.min(width * 0.86, 610 * scale);
+    const cardH = Math.round((summary || settings.guessTheEloMode ? 174 : 130) * scale);
+    const cx = (width - cardW) / 2;
+    const cy = height - cardH - Math.round(34 * scale);
+
+    if (activeStoryAnchor?.phase === 'outro' && activeStoryAnchor.text.trim()) {
+      const capH = Math.round(108 * scale);
+      const capY = Math.max(Math.round(18 * scale), cy - capH - Math.round(14 * scale));
+      drawDedicatedCommentaryCard(
+        ctx,
+        cx,
+        capY,
+        cardW,
+        capH,
+        activeStoryAnchor.title.trim() || 'OUTRO',
+        activeStoryAnchor.text.trim(),
+        'gold',
+        null,
+        tpl.accentColor,
+        scale,
+        fadeIn
+      );
+    }
+
+    ctx.fillStyle = 'rgba(11, 13, 17, 0.94)';
+    ctx.strokeStyle = tpl.accentColor;
+    ctx.lineWidth = Math.max(1.5, 2 * scale);
+    drawRoundedRect(ctx, cx, cy, cardW, cardH, 12 * scale);
+    ctx.fill();
+    ctx.stroke();
+
+    ctx.textAlign = 'center';
+    ctx.fillStyle = tpl.accentColor;
+    ctx.font = `800 ${Math.round(25 * scale)}px "Outfit", sans-serif`;
+    const resultLabel = isMultiGame
+      ? `Series Complete · Score ${timeline.finalWhiteScore} – ${timeline.finalBlackScore}`
+      : activeGame.result === '1-0'
+      ? `${rawWhiteName} Wins (1–0)`
+      : activeGame.result === '0-1'
+      ? `${rawBlackName} Wins (0–1)`
+      : activeGame.result === '1/2-1/2'
+      ? 'Draw (½–½)'
+      : 'Game Complete';
+    ctx.fillText(resultLabel, width / 2, cy + Math.round(44 * scale));
+
+    if (settings.guessTheEloMode) {
+      ctx.fillStyle = '#FDE68A';
+      ctx.font = `800 ${Math.round(16 * scale)}px "JetBrains Mono", monospace`;
+      ctx.fillText(
+        `ELO REVEALED: ${rawWhiteName} (${rawWhiteRating}) vs ${rawBlackName} (${rawBlackRating})`,
+        width / 2,
+        cy + Math.round(86 * scale)
+      );
+      if (summary) {
+        ctx.fillStyle = '#9CA3AF';
+        ctx.font = `500 ${Math.round(13 * scale)}px "JetBrains Mono", monospace`;
+        ctx.fillText(
+          `Accuracy: ${summary.white.accuracy}% vs ${summary.black.accuracy}% · ${timeline.moveSlots.length} Plies`,
+          width / 2,
+          cy + Math.round(126 * scale)
+        );
+      }
+    } else if (summary) {
+      ctx.fillStyle = '#E5E7EB';
+      ctx.font = `700 ${Math.round(16 * scale)}px "JetBrains Mono", monospace`;
+      ctx.fillText(
+        `Accuracy: ${summary.white.accuracy}%  vs  ${summary.black.accuracy}%`,
+        width / 2,
+        cy + Math.round(88 * scale)
+      );
+      const totalBr = summary.white.brilliant + summary.black.brilliant;
+      const totalBl = summary.white.blunder + summary.black.blunder;
+      ctx.fillStyle = '#9CA3AF';
+      ctx.font = `500 ${Math.round(13 * scale)}px "JetBrains Mono", monospace`;
+      ctx.fillText(
+        `!! Brilliant: ${totalBr}  ·  ?? Blunders: ${totalBl}  ·  ${
+          isMultiGame ? `${timeline.chapters.length} Games · ` : ''
+        }${timeline.moveSlots.length} Plies`,
+        width / 2,
+        cy + Math.round(124 * scale)
+      );
+    } else {
+      ctx.fillStyle = '#9CA3AF';
+      ctx.font = `500 ${Math.round(14 * scale)}px "Plus Jakarta Sans", sans-serif`;
+      ctx.fillText(
+        `${settings.channelWatermark || 'SilentMate Studio'} · ${
+          isMultiGame ? `${timeline.chapters.length} Games · ` : ''
+        }${timeline.moveSlots.length} Plies`,
+        width / 2,
+        cy + Math.round(88 * scale)
+      );
+    }
+    ctx.restore();
+  }
+
+  // Custom Transparent Logo (floating smoothly across the entire video frame or pinned)
+  if (!inViralHook && !activeTransition) {
+    drawCustomLogo(
+      ctx,
+      settings,
+      assets.logoImage,
+      renderBoardX,
+      renderBoardY,
+      boardSize,
+      width,
+      height,
+      timeSec,
+      scale
+    );
+  }
+}
+
+const CAPTURED_UNICODE: Record<MaterialSymbol, string> = {
+  q: '♛',
+  r: '♜',
+  b: '♝',
+  n: '♞',
+  p: '♟',
+};
+
+function drawPlayerCard(
+  ctx: CanvasRenderingContext2D,
+  x: number,
+  y: number,
+  w: number,
+  h: number,
+  name: string,
+  rating: string,
+  isWhite: boolean,
+  scale: number,
+  accent: string,
+  avatar?: HTMLImageElement | null,
+  clockText?: string,
+  captured?: MaterialSymbol[],
+  matAdv?: number
+) {
+  ctx.save();
+  ctx.fillStyle = 'rgba(18, 21, 28, 0.88)';
+  ctx.strokeStyle = 'rgba(255, 255, 255, 0.09)';
+  ctx.lineWidth = 1;
+  drawRoundedRect(ctx, x, y, w, h, 8 * scale);
+  ctx.fill();
+  ctx.stroke();
+
+  const avSize = Math.round(Math.min(h - 14 * scale, 32 * scale));
+  const avX = x + Math.round(12 * scale);
+  const avY = y + (h - avSize) / 2;
+
+  if (avatar) {
+    ctx.save();
+    ctx.beginPath();
+    ctx.arc(avX + avSize / 2, avY + avSize / 2, avSize / 2, 0, Math.PI * 2);
+    ctx.clip();
+    ctx.drawImage(avatar, avX, avY, avSize, avSize);
+    ctx.restore();
+    ctx.beginPath();
+    ctx.arc(avX + avSize / 2, avY + avSize / 2, avSize / 2, 0, Math.PI * 2);
+    ctx.strokeStyle = isWhite ? '#F3F4F6' : accent;
+    ctx.lineWidth = Math.max(1.2, 1.5 * scale);
+    ctx.stroke();
+  } else {
+    ctx.fillStyle = isWhite ? '#F3F4F6' : '#1F2937';
+    ctx.strokeStyle = isWhite ? '#FFFFFF' : '#6B7280';
+    drawRoundedRect(ctx, avX, avY, avSize, avSize, 6 * scale);
+    ctx.fill();
+    ctx.stroke();
+  }
+
+  const textStartX = avX + avSize + Math.round(11 * scale);
+  const hasMaterialLine = Boolean((captured && captured.length > 0) || (matAdv && matAdv > 0));
+
+  ctx.fillStyle = '#F9FAFB';
+  ctx.font = `600 ${Math.round(14.5 * scale)}px "IBM Plex Sans Arabic", "Plus Jakarta Sans", sans-serif`;
+  ctx.textAlign = 'left';
+  ctx.textBaseline = 'middle';
+  const nameY = hasMaterialLine ? y + h * 0.36 : y + h * 0.5;
+  ctx.fillText(name.slice(0, 20), textStartX, nameY);
+
+  if (hasMaterialLine) {
+    const capStr = (captured || [])
+      .slice(0, 8)
+      .map((c) => CAPTURED_UNICODE[c])
+      .join('');
+    const advStr = matAdv && matAdv > 0 ? ` +${matAdv}` : '';
+    ctx.fillStyle = '#9CA3AF';
+    ctx.font = `600 ${Math.round(11 * scale)}px "JetBrains Mono", sans-serif`;
+    ctx.fillText(`${capStr}${advStr}`, textStartX, y + h * 0.72);
+  }
+
+  // Right side: Rating + optional Clock badge
+  if (clockText) {
+    const clkW = Math.round(62 * scale);
+    const clkH = Math.round(22 * scale);
+    const clkX = x + w - clkW - Math.round(12 * scale);
+    const clkY = y + (h - clkH) / 2;
+    ctx.fillStyle = 'rgba(11, 13, 17, 0.9)';
+    ctx.strokeStyle = 'rgba(255, 255, 255, 0.14)';
+    drawRoundedRect(ctx, clkX, clkY, clkW, clkH, 5 * scale);
+    ctx.fill();
+    ctx.stroke();
+    ctx.fillStyle = '#F3F4F6';
+    ctx.font = `700 ${Math.round(11.5 * scale)}px "JetBrains Mono", monospace`;
+    ctx.textAlign = 'center';
+    ctx.fillText(clockText, clkX + clkW / 2, clkY + clkH / 2 + 0.5);
+
+    ctx.fillStyle = accent;
+    ctx.font = `600 ${Math.round(12 * scale)}px "JetBrains Mono", monospace`;
+    ctx.textAlign = 'right';
+    ctx.fillText(rating, clkX - Math.round(8 * scale), y + h * 0.5);
+  } else {
+    ctx.fillStyle = accent;
+    ctx.font = `600 ${Math.round(13.5 * scale)}px "JetBrains Mono", monospace`;
+    ctx.textAlign = 'right';
+    ctx.fillText(rating, x + w - Math.round(14 * scale), y + h * 0.5);
+  }
+  ctx.restore();
+}
+
+function drawMoveBanner(
+  ctx: CanvasRenderingContext2D,
+  x: number,
+  y: number,
+  w: number,
+  h: number,
+  move: GameMove | null,
+  overrideBadge: MoveClassification | undefined,
+  totalPlies: number,
+  scale: number,
+  accent: string
+) {
+  ctx.save();
+  ctx.fillStyle = 'rgba(24, 28, 38, 0.92)';
+  ctx.strokeStyle = 'rgba(212, 168, 83, 0.32)';
+  ctx.lineWidth = 1;
+  drawRoundedRect(ctx, x, y, w, h, 8 * scale);
+  ctx.fill();
+  ctx.stroke();
+
+  ctx.textAlign = 'left';
+  ctx.textBaseline = 'middle';
+  if (!move) {
+    ctx.fillStyle = '#9CA3AF';
+    ctx.font = `500 ${Math.round(14 * scale)}px "Plus Jakarta Sans", sans-serif`;
+    ctx.fillText('Starting Position', x + 16 * scale, y + h / 2);
+  } else {
+    const moveLabel = `${move.moveNumber}${move.color === 'w' ? '.' : '...'} ${move.san}`;
+    ctx.fillStyle = '#FFFFFF';
+    ctx.font = `700 ${Math.round(20 * scale)}px "JetBrains Mono", monospace`;
+    ctx.fillText(moveLabel, x + 16 * scale, y + h / 2);
+
+    const badge = getClassificationBadge(overrideBadge);
+    if (badge) {
+      ctx.fillStyle = badge.color;
+      ctx.font = `700 ${Math.round(11.5 * scale)}px "JetBrains Mono", monospace`;
+      ctx.textAlign = 'right';
+      ctx.fillText(badge.label, x + w - 14 * scale, y + h / 2 - 9 * scale);
+    }
+
+    ctx.fillStyle = accent;
+    ctx.font = `500 ${Math.round(11.5 * scale)}px "JetBrains Mono", monospace`;
+    ctx.textAlign = 'right';
+    ctx.fillText(`Ply ${move.ply}/${totalPlies}`, x + w - 14 * scale, y + h / 2 + (badge ? 10 * scale : 0));
+  }
+  ctx.restore();
+}
+
+function drawMiniEvalGraph(
+  ctx: CanvasRenderingContext2D,
+  x: number,
+  y: number,
+  w: number,
+  h: number,
+  moves: GameMove[],
+  activeIndex: number,
+  accent: string,
+  scale: number
+) {
+  ctx.save();
+  ctx.fillStyle = '#9CA3AF';
+  ctx.font = `600 ${Math.round(11 * scale)}px "Plus Jakarta Sans", sans-serif`;
+  ctx.textAlign = 'left';
+  ctx.fillText('Stockfish Evaluation Curve', x, y - 8 * scale);
+
+  const midY = y + h / 2;
+  ctx.strokeStyle = 'rgba(255,255,255,0.14)';
+  ctx.lineWidth = 1;
+  ctx.beginPath();
+  ctx.moveTo(x, midY);
+  ctx.lineTo(x + w, midY);
+  ctx.stroke();
+
+  if (moves.length > 0 && activeIndex >= 0) {
+    ctx.beginPath();
+    ctx.moveTo(x, midY);
+    for (let i = 0; i <= activeIndex; i++) {
+      const m = moves[i];
+      const pct = evalToWhitePercent(m.evalCp, m.evalMate);
+      const px = x + ((i + 1) / Math.max(1, moves.length)) * w;
+      const py = y + h - (pct / 100) * h;
+      ctx.lineTo(px, py);
+    }
+    ctx.strokeStyle = accent;
+    ctx.lineWidth = 2.2 * scale;
+    ctx.stroke();
+  }
+  ctx.restore();
+}
+
+function drawMoveTicker(
+  ctx: CanvasRenderingContext2D,
+  x: number,
+  y: number,
+  w: number,
+  h: number,
+  moves: GameMove[],
+  activeIndex: number,
+  accent: string,
+  scale: number
+) {
+  ctx.save();
+  ctx.fillStyle = '#9CA3AF';
+  ctx.font = `600 ${Math.round(11 * scale)}px "Plus Jakarta Sans", sans-serif`;
+  ctx.textAlign = 'left';
+  ctx.fillText('Move Sequence', x, y - 6 * scale);
+
+  const start = Math.max(0, activeIndex - 9);
+  const slice = moves.slice(start, start + 14);
+  const cols = 2;
+  const colW = w / cols;
+  const rowH = Math.min(22 * scale, h / 7);
+
+  for (let i = 0; i < slice.length; i++) {
+    const m = slice[i];
+    const globalIdx = start + i;
+    const row = Math.floor(i / cols);
+    const col = i % cols;
+    const tx = x + col * colW;
+    const ty = y + 16 * scale + row * rowH;
+    const isCurrent = globalIdx === activeIndex;
+
+    ctx.fillStyle = isCurrent ? accent : '#D1D5DB';
+    ctx.font = `${isCurrent ? 700 : 500} ${Math.round(12.5 * scale)}px "JetBrains Mono", monospace`;
+    ctx.fillText(`${m.moveNumber}${m.color === 'w' ? '.' : '...'} ${m.san}`, tx, ty);
+  }
+  ctx.restore();
+}

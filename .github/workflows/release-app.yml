@@ -1,0 +1,427 @@
+name: Build & Release SilentMate App
+
+on:
+  push:
+    branches:
+      - main
+      - master
+    tags:
+      - 'v*'
+  workflow_dispatch:
+    inputs:
+      release_version:
+        description: 'Release version tag (e.g. v1.0.0)'
+        required: false
+        default: 'v1.0.0'
+
+permissions:
+  contents: write
+
+env:
+  CI: true
+
+jobs:
+  build-and-release:
+    name: Build SilentMate Android APK & Web App
+    runs-on: ubuntu-latest
+
+    steps:
+      - name: Checkout Repository
+        uses: actions/checkout@v4
+
+      - name: Setup Node.js 24
+        uses: actions/setup-node@v4
+        with:
+          node-version: '24'
+
+      - name: Install Dependencies
+        run: |
+          if [ -f package-lock.json ]; then
+            npm ci --legacy-peer-deps --no-audit --no-fund
+          else
+            npm install --legacy-peer-deps --no-audit --no-fund
+          fi
+
+      - name: TypeScript Check
+        run: npm run lint
+
+      - name: Build Production Web & PWA Bundle
+        env:
+          VITE_API_BASE_URL: ${{ secrets.VITE_API_BASE_URL || vars.VITE_API_BASE_URL }}
+        run: npm run build
+
+      - name: Setup Java 21
+        uses: actions/setup-java@v4
+        with:
+          distribution: 'temurin'
+          java-version: '21'
+
+      - name: Setup Android SDK
+        shell: bash
+        run: |
+          ANDROID_SDK_DIR="${ANDROID_HOME:-/usr/local/lib/android/sdk}"
+          if [ ! -d "$ANDROID_SDK_DIR" ]; then
+            ANDROID_SDK_DIR="$HOME/android-sdk"
+            mkdir -p "$ANDROID_SDK_DIR"
+          fi
+
+          SDKMANAGER_BIN="$(find "$ANDROID_SDK_DIR/cmdline-tools" -maxdepth 3 -type f -name sdkmanager 2>/dev/null | head -n 1 || true)"
+          if [ -z "$SDKMANAGER_BIN" ]; then
+            echo "Downloading Android SDK command-line tools..."
+            CMDLINE_ZIP_NAME="$(curl -fsSL https://dl.google.com/android/repository/repository2-3.xml | grep -oE 'commandlinetools-linux-[0-9]+_latest\.zip' | head -n 1 || true)"
+            if [ -z "$CMDLINE_ZIP_NAME" ]; then
+              CMDLINE_ZIP_NAME="commandlinetools-linux-13114758_latest.zip"
+            fi
+            curl -fsSL "https://dl.google.com/android/repository/${CMDLINE_ZIP_NAME}" -o /tmp/cmdline-tools.zip
+            mkdir -p "$ANDROID_SDK_DIR/cmdline-tools"
+            unzip -q -o /tmp/cmdline-tools.zip -d "$ANDROID_SDK_DIR/cmdline-tools"
+            rm -rf "$ANDROID_SDK_DIR/cmdline-tools/latest"
+            mv "$ANDROID_SDK_DIR/cmdline-tools/cmdline-tools" "$ANDROID_SDK_DIR/cmdline-tools/latest"
+            rm -f /tmp/cmdline-tools.zip
+            SDKMANAGER_BIN="$ANDROID_SDK_DIR/cmdline-tools/latest/bin/sdkmanager"
+          fi
+
+          if [ ! -w "$ANDROID_SDK_DIR" ] && command -v sudo >/dev/null 2>&1; then
+            sudo chown -R "$(id -u):$(id -g)" "$ANDROID_SDK_DIR" || true
+          fi
+          if [ ! -x "$SDKMANAGER_BIN" ]; then
+            chmod +x "$SDKMANAGER_BIN"
+          fi
+          SDKMANAGER_DIR="$(dirname "$SDKMANAGER_BIN")"
+          echo "ANDROID_HOME=$ANDROID_SDK_DIR" >> "$GITHUB_ENV"
+          echo "ANDROID_SDK_ROOT=$ANDROID_SDK_DIR" >> "$GITHUB_ENV"
+          echo "$SDKMANAGER_DIR" >> "$GITHUB_PATH"
+          echo "$ANDROID_SDK_DIR/platform-tools" >> "$GITHUB_PATH"
+
+      - name: Accept Android SDK Licenses & Install Packages
+        shell: bash
+        run: |
+          set +o pipefail
+          yes | sdkmanager --sdk_root="$ANDROID_HOME" --licenses >/dev/null 2>&1 || true
+          sdkmanager --sdk_root="$ANDROID_HOME" "platform-tools" "platforms;android-37" "build-tools;37.0.0" || \
+            sdkmanager --sdk_root="$ANDROID_HOME" "platform-tools" "platforms;android-36" "build-tools;36.0.0"
+
+      - name: Initialize & Sync Capacitor Android
+        run: |
+          if [ ! -d "android" ]; then
+            npx cap add android
+          fi
+          npx cap sync android
+
+      - name: Apply SilentMate Native Android Theme & Safe Area Insets
+        run: |
+          mkdir -p android/app/src/main/res/values
+          mkdir -p android/app/src/main/res/drawable
+          cat << 'EOF' > android/app/src/main/res/values/ic_launcher_background.xml
+          <?xml version="1.0" encoding="utf-8"?>
+          <resources>
+              <color name="ic_launcher_background">#0B0D11</color>
+          </resources>
+          EOF
+
+          cat << 'EOF' > android/app/src/main/res/values/styles.xml
+          <?xml version="1.0" encoding="utf-8"?>
+          <resources>
+              <style name="AppTheme" parent="Theme.AppCompat.DayNight.DarkActionBar">
+                  <item name="colorPrimary">#0B0D11</item>
+                  <item name="colorPrimaryDark">#0B0D11</item>
+                  <item name="colorAccent">#D4A853</item>
+              </style>
+
+              <style name="AppTheme.NoActionBar" parent="Theme.AppCompat.DayNight.NoActionBar">
+                  <item name="windowActionBar">false</item>
+                  <item name="windowNoTitle">true</item>
+                  <item name="android:background">#0B0D11</item>
+                  <item name="android:windowBackground">#0B0D11</item>
+                  <item name="android:statusBarColor">#0B0D11</item>
+                  <item name="android:navigationBarColor">#0B0D11</item>
+              </style>
+
+              <style name="AppTheme.NoActionBarLaunch" parent="Theme.SplashScreen">
+                  <item name="android:background">@drawable/splash</item>
+                  <item name="android:windowBackground">#0B0D11</item>
+                  <item name="android:statusBarColor">#0B0D11</item>
+                  <item name="android:navigationBarColor">#0B0D11</item>
+              </style>
+          </resources>
+          EOF
+
+          mkdir -p android/app/src/main/java/com/silentmate/studio
+          cat << 'EOF' > android/app/src/main/java/com/silentmate/studio/SilentMateTtsPlugin.java
+          package com.silentmate.studio;
+
+          import android.os.Bundle;
+          import android.speech.tts.TextToSpeech;
+          import android.speech.tts.UtteranceProgressListener;
+          import android.util.Base64;
+          import com.getcapacitor.JSObject;
+          import com.getcapacitor.Plugin;
+          import com.getcapacitor.PluginCall;
+          import com.getcapacitor.PluginMethod;
+          import com.getcapacitor.annotation.CapacitorPlugin;
+          import java.io.ByteArrayOutputStream;
+          import java.io.File;
+          import java.io.FileInputStream;
+          import java.util.Locale;
+          import java.util.UUID;
+          import java.util.concurrent.ConcurrentHashMap;
+
+          @CapacitorPlugin(name = "SilentMateTts")
+          public class SilentMateTtsPlugin extends Plugin {
+              private TextToSpeech tts;
+              private volatile boolean ttsReady = false;
+              private volatile boolean ttsFailed = false;
+              private final ConcurrentHashMap<String, PendingTask> pendingTasks = new ConcurrentHashMap<>();
+
+              private static final class PendingTask {
+                  final PluginCall call;
+                  final File file;
+
+                  PendingTask(PluginCall call, File file) {
+                      this.call = call;
+                      this.file = file;
+                  }
+              }
+
+              @Override
+              public void load() {
+                  tts = new TextToSpeech(getContext(), status -> {
+                      if (status == TextToSpeech.SUCCESS) {
+                          tts.setOnUtteranceProgressListener(new UtteranceProgressListener() {
+                              @Override
+                              public void onStart(String utteranceId) {}
+
+                              @Override
+                              public void onDone(String utteranceId) {
+                                  PendingTask task = pendingTasks.remove(utteranceId);
+                                  if (task == null) return;
+                                  try {
+                                      byte[] bytes = readAllBytes(task.file);
+                                      task.file.delete();
+                                      if (bytes.length == 0) {
+                                          task.call.reject("Empty audio file generated");
+                                          return;
+                                      }
+                                      JSObject ret = new JSObject();
+                                      ret.put("audioBase64", Base64.encodeToString(bytes, Base64.NO_WRAP));
+                                      ret.put("mimeType", "audio/wav");
+                                      task.call.resolve(ret);
+                                  } catch (Exception e) {
+                                      task.file.delete();
+                                      task.call.reject("Failed to read synthesized audio: " + e.getMessage());
+                                  }
+                              }
+
+                              @Override
+                              public void onError(String utteranceId) {
+                                  PendingTask task = pendingTasks.remove(utteranceId);
+                                  if (task == null) return;
+                                  task.file.delete();
+                                  task.call.reject("Android TTS synthesis failed");
+                              }
+                          });
+                          ttsReady = true;
+                      } else {
+                          ttsFailed = true;
+                      }
+                  });
+              }
+
+              @Override
+              protected void handleOnDestroy() {
+                  pendingTasks.clear();
+                  if (tts != null) {
+                      tts.stop();
+                      tts.shutdown();
+                      tts = null;
+                  }
+              }
+
+              @PluginMethod
+              public void synthesize(final PluginCall call) {
+                  final String text = call.getString("text", "").trim();
+                  final String lang = call.getString("lang", "en");
+                  final String voiceName = call.getString("voiceName", "Fenrir");
+                  if (text.isEmpty()) {
+                      call.reject("Text is required");
+                      return;
+                  }
+                  if (ttsFailed || tts == null) {
+                      call.reject("Android Text-to-Speech engine is unavailable");
+                      return;
+                  }
+
+                  execute(() -> {
+                      long deadline = System.currentTimeMillis() + 3500;
+                      while (!ttsReady && !ttsFailed && System.currentTimeMillis() < deadline) {
+                          try {
+                              Thread.sleep(50);
+                          } catch (InterruptedException ignored) {
+                              break;
+                          }
+                      }
+                      if (!ttsReady) {
+                          call.reject("Android Text-to-Speech engine did not initialize");
+                          return;
+                      }
+
+                      Locale locale = "ar".equals(lang) ? new Locale("ar") : Locale.US;
+                      int langStatus = tts.setLanguage(locale);
+                      if (langStatus == TextToSpeech.LANG_MISSING_DATA || langStatus == TextToSpeech.LANG_NOT_SUPPORTED) {
+                          tts.setLanguage(Locale.getDefault());
+                      }
+
+                      if ("Charon".equals(voiceName)) {
+                          tts.setPitch(0.86f);
+                          tts.setSpeechRate(0.94f);
+                      } else if ("Kore".equals(voiceName)) {
+                          tts.setPitch(1.16f);
+                          tts.setSpeechRate(1.0f);
+                      } else if ("Puck".equals(voiceName)) {
+                          tts.setPitch(1.08f);
+                          tts.setSpeechRate(1.12f);
+                      } else if ("Zephyr".equals(voiceName)) {
+                          tts.setPitch(0.95f);
+                          tts.setSpeechRate(0.92f);
+                      } else {
+                          tts.setPitch(0.98f);
+                          tts.setSpeechRate(1.04f);
+                      }
+
+                      String utteranceId = "sm_" + UUID.randomUUID().toString();
+                      File outFile = new File(getContext().getCacheDir(), utteranceId + ".wav");
+                      pendingTasks.put(utteranceId, new PendingTask(call, outFile));
+
+                      Bundle params = new Bundle();
+                      int result = tts.synthesizeToFile(text, params, outFile, utteranceId);
+                      if (result != TextToSpeech.SUCCESS) {
+                          pendingTasks.remove(utteranceId);
+                          outFile.delete();
+                          call.reject("synthesizeToFile failed with code " + result);
+                      }
+                  });
+              }
+
+              private static byte[] readAllBytes(File file) throws Exception {
+                  try (FileInputStream fis = new FileInputStream(file);
+                       ByteArrayOutputStream bos = new ByteArrayOutputStream()) {
+                      byte[] buf = new byte[8192];
+                      int n;
+                      while ((n = fis.read(buf)) != -1) {
+                          bos.write(buf, 0, n);
+                      }
+                      return bos.toByteArray();
+                  }
+              }
+          }
+          EOF
+
+          cat << 'EOF' > android/app/src/main/java/com/silentmate/studio/MainActivity.java
+          package com.silentmate.studio;
+
+          import android.graphics.Color;
+          import android.os.Bundle;
+          import android.view.View;
+          import android.view.Window;
+          import androidx.activity.EdgeToEdge;
+          import androidx.activity.SystemBarStyle;
+          import androidx.core.graphics.Insets;
+          import androidx.core.view.ViewCompat;
+          import androidx.core.view.WindowCompat;
+          import androidx.core.view.WindowInsetsCompat;
+          import androidx.core.view.WindowInsetsControllerCompat;
+          import com.getcapacitor.BridgeActivity;
+
+          public class MainActivity extends BridgeActivity {
+              @Override
+              protected void onCreate(Bundle savedInstanceState) {
+                  registerPlugin(SilentMateTtsPlugin.class);
+                  super.onCreate(savedInstanceState);
+                  int obsidian = Color.parseColor("#0B0D11");
+                  EdgeToEdge.enable(
+                      this,
+                      SystemBarStyle.dark(obsidian),
+                      SystemBarStyle.dark(obsidian)
+                  );
+
+                  Window window = getWindow();
+                  window.getDecorView().setBackgroundColor(obsidian);
+                  WindowInsetsControllerCompat controller = WindowCompat.getInsetsController(window, window.getDecorView());
+                  if (controller != null) {
+                      controller.setAppearanceLightStatusBars(false);
+                      controller.setAppearanceLightNavigationBars(false);
+                  }
+
+                  final View content = findViewById(android.R.id.content);
+                  if (content != null) {
+                      ViewCompat.setOnApplyWindowInsetsListener(content, (v, windowInsets) -> {
+                          Insets systemBars = windowInsets.getInsets(
+                              WindowInsetsCompat.Type.systemBars() | WindowInsetsCompat.Type.displayCutout()
+                          );
+                          Insets ime = windowInsets.getInsets(WindowInsetsCompat.Type.ime());
+                          int bottomPadding = Math.max(systemBars.bottom, ime.bottom);
+                          v.setPadding(systemBars.left, systemBars.top, systemBars.right, bottomPadding);
+                          return WindowInsetsCompat.CONSUMED;
+                      });
+                      ViewCompat.requestApplyInsets(content);
+                  }
+              }
+          }
+          EOF
+
+          if [ -f android/app/src/main/AndroidManifest.xml ] && ! grep -q "windowSoftInputMode" android/app/src/main/AndroidManifest.xml; then
+            sed -i 's/android:exported="true"/android:exported="true"\n            android:windowSoftInputMode="adjustResize"/' android/app/src/main/AndroidManifest.xml
+          fi
+          if [ -f android/app/src/main/AndroidManifest.xml ] && ! grep -q "RECORD_AUDIO" android/app/src/main/AndroidManifest.xml; then
+            sed -i 's|<uses-permission android:name="android.permission.INTERNET" />|<uses-permission android:name="android.permission.INTERNET" />\n    <uses-permission android:name="android.permission.RECORD_AUDIO" />|' android/app/src/main/AndroidManifest.xml
+          fi
+
+          for dir in mipmap-mdpi mipmap-hdpi mipmap-xhdpi mipmap-xxhdpi mipmap-xxxhdpi; do
+            mkdir -p "android/app/src/main/res/$dir"
+            cp public/pwa-512x512.png "android/app/src/main/res/$dir/ic_launcher.png"
+            cp public/pwa-512x512.png "android/app/src/main/res/$dir/ic_launcher_round.png"
+            cp public/pwa-512x512.png "android/app/src/main/res/$dir/ic_launcher_foreground.png"
+          done
+          cp public/pwa-512x512.png android/app/src/main/res/drawable/splash.png
+
+      - name: Build Android APK
+        run: |
+          cd android
+          chmod +x gradlew
+          ./gradlew assembleDebug --no-daemon
+
+      - name: Prepare Release Artifacts
+        run: |
+          mkdir -p release-artifacts
+          cp android/app/build/outputs/apk/debug/app-debug.apk release-artifacts/SilentMate-Android.apk
+          (cd dist && zip -r ../release-artifacts/SilentMate-Web-App.zip .)
+
+      - name: Upload Build Artifacts
+        uses: actions/upload-artifact@v4
+        with:
+          name: SilentMate-Builds
+          path: release-artifacts/*
+
+      - name: Determine Release Tag
+        id: tag_step
+        run: |
+          if [[ "${{ github.ref }}" == refs/tags/* ]]; then
+            echo "tag=${{ github.ref_name }}" >> "$GITHUB_OUTPUT"
+          elif [ "${{ github.event_name }}" = "workflow_dispatch" ] && [ -n "${{ github.event.inputs.release_version }}" ]; then
+            echo "tag=${{ github.event.inputs.release_version }}-run.${{ github.run_number }}" >> "$GITHUB_OUTPUT"
+          else
+            echo "tag=v1.0.${{ github.run_number }}" >> "$GITHUB_OUTPUT"
+          fi
+
+      - name: Publish GitHub Release
+        uses: softprops/action-gh-release@v2
+        with:
+          tag_name: ${{ steps.tag_step.outputs.tag }}
+          name: SilentMate ${{ steps.tag_step.outputs.tag }}
+          body: |
+            Automated **SilentMate** Chess Video Studio build:
+            - **SilentMate-Android.apk** — Ready to install on Android devices.
+            - **SilentMate-Web-App.zip** — Standalone PWA production build.
+          files: |
+            release-artifacts/SilentMate-Android.apk
+            release-artifacts/SilentMate-Web-App.zip

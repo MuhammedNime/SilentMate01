@@ -1,0 +1,6 @@
+{
+  "name": "SilentMate",
+  "description": "Autonomous chess video creation studio with Stockfish 19 analysis, cinematic templates, synchronized audio, and real MP4 export.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}

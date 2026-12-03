@@ -1,0 +1,3964 @@
+import React, { useEffect, useMemo, useRef, useState } from 'react';
+import {
+  ArrowDown,
+  ArrowRight,
+  ArrowUp,
+  Bookmark,
+  Camera,
+  CheckCircle2,
+  Cpu,
+  Download,
+  Film,
+  Flame,
+  FlipVertical2,
+  Image as ImageIcon,
+  Layers,
+  Link as LinkIcon,
+  Mic,
+  Music,
+  Pause,
+  Play,
+  Plus,
+  RotateCcw,
+  Scissors,
+  SkipBack,
+  SkipForward,
+  Sparkles,
+  Square,
+  Trash2,
+  Upload,
+  Volume2,
+  VolumeX,
+  Wand2,
+} from 'lucide-react';
+import { CURATED_GAMES } from '../data/masterGames';
+import {
+  BACKGROUNDS,
+  BOARD_THEMES,
+  GEMINI_VOICES,
+  MUSIC_TRACKS,
+  PIECE_THEMES,
+  VIDEO_TEMPLATES,
+  createSettingsFromTemplate,
+  getGeminiVoicePersona,
+  getOutputDimensions,
+} from '../data/themesAndTemplates';
+import { VIRAL_TRAPS, buildPlaylistFromTraps } from '../data/viralTraps';
+import type { Translations } from '../i18n/translations';
+import {
+  saveAndShareBlob,
+  synthesizeSpeechClip,
+  triggerHaptic,
+} from '../services/androidNativeService';
+import {
+  generateAiStoryScript,
+  measureAudioDurationSec,
+} from '../services/aiStoryService';
+import {
+  playLiveAudioTest,
+  playLiveMoveSound,
+  playVoiceoverClipBase64,
+  startLiveBackgroundMusic,
+  stopLiveBackgroundMusic,
+  stopLiveVoiceover,
+  updateLiveBackgroundMusicMix,
+} from '../services/audioMixerService';
+import {
+  autoDirectPlaylistItems,
+  generateAutoDirectorPlan,
+  suggestBestClipRange,
+} from '../services/autoDirectorService';
+import { parsePgnOrFen, splitMultiplePgns } from '../services/chessService';
+import {
+  CHESS_PLAYERS_COUNT,
+  findLocalPlayerPortrait,
+  isAutoMatchedPortraitUrl,
+  resolvePlayerPortraitUrl,
+} from '../services/playerPortraitService';
+import { StockfishEngine, analyzeFullGameWithStockfish } from '../services/stockfishService';
+import {
+  deleteBrandPreset,
+  getAllBrandPresets,
+  saveBrandPreset,
+} from '../services/storageService';
+import { generateThumbnailDataUrl } from '../services/thumbnailService';
+import { generateChessVideoMp4 } from '../services/videoEncoderService';
+import {
+  computeTimeline,
+  preloadVideoAssets,
+  renderVideoFrame,
+  type LoadedVideoAssets,
+} from '../services/videoFrameRenderer';
+import type {
+  AppSettings,
+  ArrowColor,
+  BrandPreset,
+  CommentaryStyleMode,
+  GeminiVoiceId,
+  Language,
+  MoveClassification,
+  ParsedGame,
+  PlaylistGameItem,
+  RenderProgress,
+  StoryNarrationSegment,
+  VideoMoveAnnotation,
+  VideoProject,
+  VideoSettings,
+  VideoSquareHighlight,
+  VideoTemplateId,
+} from '../types/chess';
+
+interface VideoStudioProps {
+  t: Translations;
+  lang: Language;
+  game: ParsedGame;
+  settings: VideoSettings;
+  appSettings: AppSettings;
+  onGameChange: (game: ParsedGame) => void;
+  onSettingsChange: (settings: VideoSettings) => void;
+  onProjectSaved: (project: VideoProject) => void;
+  onPreviewProject: (project: VideoProject) => void;
+}
+
+type StudioTab = 'game' | 'template' | 'style' | 'effects' | 'audio';
+
+const ALL_SQUARES: string[] = Array.from({ length: 64 }, (_, i) => {
+  const file = String.fromCharCode(97 + (i % 8));
+  const rank = 8 - Math.floor(i / 8);
+  return `${file}${rank}`;
+});
+
+const BADGE_CHOICES: Array<{ value: MoveClassification | 'auto' | 'none'; label: string; color: string }> = [
+  { value: 'auto', label: 'Auto', color: '#9CA3AF' },
+  { value: 'none', label: 'Off', color: '#6B7280' },
+  { value: 'brilliant', label: '!!', color: '#06B6D4' },
+  { value: 'great', label: '!', color: '#0EA5E9' },
+  { value: 'strong_tactical', label: '⚡', color: '#D4A853' },
+  { value: 'best', label: '★', color: '#10B981' },
+  { value: 'excellent', label: '✓', color: '#14B8A6' },
+  { value: 'only_move', label: '!1', color: '#6366F1' },
+  { value: 'inaccuracy', label: '?!', color: '#F59E0B' },
+  { value: 'mistake', label: '?', color: '#F97316' },
+  { value: 'blunder', label: '??', color: '#EF4444' },
+  { value: 'missed_win', label: '✕!', color: '#E11D48' },
+];
+
+export const VideoStudio: React.FC<VideoStudioProps> = ({
+  t,
+  lang,
+  game,
+  settings,
+  appSettings,
+  onGameChange,
+  onSettingsChange,
+  onProjectSaved,
+  onPreviewProject,
+}) => {
+  const [activeTab, setActiveTab] = useState<StudioTab>('template');
+  const [isPlaying, setIsPlaying] = useState(false);
+  const [currentTime, setCurrentTime] = useState(0);
+  const [assets, setAssets] = useState<LoadedVideoAssets>({
+    bgImage: null,
+    logoImage: null,
+    whiteAvatar: null,
+    blackAvatar: null,
+  });
+
+  // Move Director / FX editor state
+  const [selectedEditPly, setSelectedEditPly] = useState<number>(game.moves.length > 0 ? 1 : 0);
+  const [newArrowFrom, setNewArrowFrom] = useState<string>('e2');
+  const [newArrowTo, setNewArrowTo] = useState<string>('e4');
+  const [newArrowColor, setNewArrowColor] = useState<ArrowColor>('green');
+  const [newArrowLabel, setNewArrowLabel] = useState<string>('');
+  const [newHighlightSq, setNewHighlightSq] = useState<string>('e4');
+  const [newHighlightColor, setNewHighlightColor] = useState<VideoSquareHighlight['color']>('gold');
+
+  // Auto-Director, AI Story, Voiceover, Presets & Thumbnail state
+  const [autoDirecting, setAutoDirecting] = useState(false);
+  const [analyzingStory, setAnalyzingStory] = useState(false);
+  const [storyProgress, setStoryProgress] = useState('');
+  const [storyError, setStoryError] = useState<string | null>(null);
+  const [playingSegmentId, setPlayingSegmentId] = useState<string | null>(null);
+  const [generatingVoice, setGeneratingVoice] = useState(false);
+  const [previewingVoiceId, setPreviewingVoiceId] = useState<GeminiVoiceId | null>(null);
+  const [voiceProgress, setVoiceProgress] = useState('');
+  const [voiceError, setVoiceError] = useState<string | null>(null);
+  const [voiceEngineUsed, setVoiceEngineUsed] = useState<'gemini-tts' | 'android-tts' | null>(null);
+  const [recordingPly, setRecordingPly] = useState<number | null>(null);
+  const mediaRecorderRef = useRef<MediaRecorder | null>(null);
+  const mediaStreamRef = useRef<MediaStream | null>(null);
+  const [brandPresets, setBrandPresets] = useState<BrandPreset[]>([]);
+  const [presetNameInput, setPresetNameInput] = useState('');
+  const [generatedThumbUrl, setGeneratedThumbUrl] = useState<string | null>(null);
+  const [generatingThumb, setGeneratingThumb] = useState(false);
+
+  // Quick game import state inside studio
+  const [pgnInput, setPgnInput] = useState(game.pgn);
+  const [urlInput, setUrlInput] = useState('');
+  const [importError, setImportError] = useState<string | null>(null);
+  const [fetchingUrl, setFetchingUrl] = useState(false);
+
+  // Stockfish enrichment for video
+  const [analyzingEngine, setAnalyzingEngine] = useState(false);
+  const [analysisPct, setAnalysisPct] = useState(0);
+  const engineAbortRef = useRef<AbortController | null>(null);
+
+  // MP4 Render state
+  const [renderProgress, setRenderProgress] = useState<RenderProgress>({
+    stage: 'idle',
+    percent: 0,
+    currentFrame: 0,
+    totalFrames: 0,
+    elapsedSec: 0,
+    etaSec: 0,
+    encoder: 'webcodecs',
+    message: '',
+  });
+  const [renderedProject, setRenderedProject] = useState<VideoProject | null>(null);
+  const [renderError, setRenderError] = useState<string | null>(null);
+  const renderAbortRef = useRef<AbortController | null>(null);
+
+  const canvasRef = useRef<HTMLCanvasElement | null>(null);
+  const lastSoundMoveIdxRef = useRef<string>('');
+  const lastVoiceMoveIdxRef = useRef<string>('');
+
+  const timeline = useMemo(() => computeTimeline(game, settings), [game, settings]);
+  const previewDims = useMemo(() => {
+    const out = getOutputDimensions(settings.resolution, settings.aspectRatio);
+    const maxPreview = 960;
+    const scale = Math.min(1, maxPreview / Math.max(out.width, out.height));
+    return {
+      width: Math.round(out.width * scale),
+      height: Math.round(out.height * scale),
+    };
+  }, [settings.resolution, settings.aspectRatio]);
+
+  useEffect(() => {
+    setPgnInput(game.pgn);
+    setSelectedEditPly((prev) => {
+      if (game.moves.length === 0) return 0;
+      return prev >= 1 && prev <= game.moves.length ? prev : 1;
+    });
+  }, [game.id, game.pgn, game.moves.length]);
+
+  useEffect(() => {
+    let active = true;
+    preloadVideoAssets(settings).then((loaded) => {
+      if (active) setAssets(loaded);
+    });
+    return () => {
+      active = false;
+    };
+  }, [
+    settings.backgroundId,
+    settings.customBgDataUrl,
+    settings.logoDataUrl,
+    settings.whiteAvatarUrl,
+    settings.blackAvatarUrl,
+    settings.whiteName,
+    settings.blackName,
+    settings.playlist?.length,
+  ]);
+
+  // Background fallback portrait lookup for unlisted players / online usernames
+  const latestSettingsRef = useRef(settings);
+  latestSettingsRef.current = settings;
+  const attemptedRemoteNamesRef = useRef<Set<string>>(new Set());
+
+  useEffect(() => {
+    const wName = settings.whiteName.trim();
+    const bName = settings.blackName.trim();
+    const needWhite =
+      wName.length >= 3 &&
+      !settings.whiteAvatarUrl &&
+      !findLocalPlayerPortrait(wName) &&
+      !attemptedRemoteNamesRef.current.has(`w:${wName.toLowerCase()}`);
+    const needBlack =
+      bName.length >= 3 &&
+      !settings.blackAvatarUrl &&
+      !findLocalPlayerPortrait(bName) &&
+      !attemptedRemoteNamesRef.current.has(`b:${bName.toLowerCase()}`);
+
+    if (!needWhite && !needBlack) return;
+    let cancelled = false;
+    const timer = setTimeout(async () => {
+      if (needWhite) attemptedRemoteNamesRef.current.add(`w:${wName.toLowerCase()}`);
+      if (needBlack) attemptedRemoteNamesRef.current.add(`b:${bName.toLowerCase()}`);
+      const [wUrl, bUrl] = await Promise.all([
+        needWhite ? resolvePlayerPortraitUrl(wName) : Promise.resolve(null),
+        needBlack ? resolvePlayerPortraitUrl(bName) : Promise.resolve(null),
+      ]);
+      if (cancelled) return;
+      const cur = latestSettingsRef.current;
+      const patch: Partial<VideoSettings> = {};
+      if (wUrl && cur.whiteName.trim() === wName && !cur.whiteAvatarUrl) {
+        patch.whiteAvatarUrl = wUrl;
+      }
+      if (bUrl && cur.blackName.trim() === bName && !cur.blackAvatarUrl) {
+        patch.blackAvatarUrl = bUrl;
+      }
+      if (Object.keys(patch).length > 0) {
+        onSettingsChange({ ...cur, ...patch });
+      }
+    }, 450);
+
+    return () => {
+      cancelled = true;
+      clearTimeout(timer);
+    };
+  }, [settings.whiteName, settings.blackName, settings.whiteAvatarUrl, settings.blackAvatarUrl]);
+
+  useEffect(() => {
+    getAllBrandPresets().then(setBrandPresets).catch(() => {});
+  }, []);
+
+  // Draw preview frame whenever time, game, or settings change
+  useEffect(() => {
+    const canvas = canvasRef.current;
+    if (!canvas) return;
+    const ctx = canvas.getContext('2d');
+    if (!ctx) return;
+    renderVideoFrame(ctx, previewDims.width, previewDims.height, currentTime, game, settings, assets);
+  }, [currentTime, game, settings, assets, previewDims]);
+
+  // Real-time background music during Live Preview (synced with toggle, custom MP3, and volume)
+  const effectiveMusicOn = settings.musicEnabled !== false && settings.musicTrack !== 'none';
+  useEffect(() => {
+    if (!isPlaying || !effectiveMusicOn) {
+      stopLiveBackgroundMusic();
+      return;
+    }
+    startLiveBackgroundMusic(
+      settings.musicTrack,
+      settings.musicVolume,
+      effectiveMusicOn,
+      settings.customMusicDataUrl,
+      currentTime
+    );
+    return () => {
+      stopLiveBackgroundMusic();
+    };
+    // Re-sync live music stream only when play toggles or user changes track/file/toggle; volume ducks cleanly via ref/effect below
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [isPlaying, effectiveMusicOn, settings.musicTrack, settings.customMusicDataUrl]);
+
+  useEffect(() => {
+    if (!isPlaying) return;
+    updateLiveBackgroundMusicMix(settings.musicVolume, effectiveMusicOn, false);
+  }, [isPlaying, settings.musicVolume, effectiveMusicOn]);
+
+  // Live playback animation loop synced with dynamic moveSlots & AI storyAnchors
+  useEffect(() => {
+    if (!isPlaying) {
+      stopLiveVoiceover();
+      return;
+    }
+    let rafId = 0;
+    let lastTs = performance.now();
+
+    const tick = (now: number) => {
+      const dt = (now - lastTs) / 1000;
+      lastTs = now;
+      setCurrentTime((prev) => {
+        const next = prev + dt;
+
+        // Check synchronized AI Story Narration Anchors across Intro + Moves + Outro
+        let triggeredAnchorAudio = false;
+        let isVoiceSpeakingNow = false;
+        if (settings.voiceoverEnabled && timeline.storyAnchors.length > 0 && next >= timeline.hookEnd) {
+          for (let a = 0; a < timeline.storyAnchors.length; a++) {
+            const anchor = timeline.storyAnchors[a];
+            if (next >= anchor.startSec && next < anchor.endSec) {
+              if (anchor.audioBase64) {
+                triggeredAnchorAudio = true;
+                isVoiceSpeakingNow =
+                  next <= anchor.startSec + (anchor.audioDurationSec || anchor.endSec - anchor.startSec);
+                const anchorKey = `story_${anchor.segmentId}`;
+                if (lastVoiceMoveIdxRef.current !== anchorKey) {
+                  lastVoiceMoveIdxRef.current = anchorKey;
+                  playVoiceoverClipBase64(anchor.audioBase64);
+                }
+              }
+              break;
+            }
+          }
+        }
+
+        if (next >= timeline.introEnd && next < timeline.movesEnd) {
+          for (let i = 0; i < timeline.moveSlots.length; i++) {
+            const slot = timeline.moveSlots[i];
+            if (next >= slot.startSec && next < slot.endSec) {
+              const slotKey = `${slot.chapterIndex}_${slot.plyIndex}`;
+              const slotGame = timeline.chapters[slot.chapterIndex]?.game || game;
+              if (settings.soundEffects && next >= slot.moveBeginSec) {
+                const triggerPoint =
+                  slot.moveBeginSec + (slot.glideEndSec - slot.moveBeginSec) * 0.85;
+                if (next >= triggerPoint && lastSoundMoveIdxRef.current !== slotKey) {
+                  lastSoundMoveIdxRef.current = slotKey;
+                  const mv = slotGame.moves[slot.plyIndex];
+                  if (mv) playLiveMoveSound(mv, settings.sfxVolume);
+                }
+              }
+              if (
+                !triggeredAnchorAudio &&
+                slot.chapterIndex === 0 &&
+                settings.voiceoverEnabled &&
+                settings.voiceoverClips?.[slot.ply] &&
+                next >= slot.moveBeginSec
+              ) {
+                isVoiceSpeakingNow = true;
+                if (lastVoiceMoveIdxRef.current !== slotKey) {
+                  lastVoiceMoveIdxRef.current = slotKey;
+                  playVoiceoverClipBase64(settings.voiceoverClips[slot.ply]);
+                }
+              }
+              break;
+            }
+          }
+        }
+
+        if (effectiveMusicOn) {
+          updateLiveBackgroundMusicMix(settings.musicVolume, true, isVoiceSpeakingNow);
+        }
+
+        if (next >= timeline.totalDuration) {
+          setIsPlaying(false);
+          stopLiveVoiceover();
+          stopLiveBackgroundMusic();
+          lastSoundMoveIdxRef.current = '';
+          lastVoiceMoveIdxRef.current = '';
+          return timeline.totalDuration;
+        }
+        return next;
+      });
+      rafId = requestAnimationFrame(tick);
+    };
+
+    rafId = requestAnimationFrame(tick);
+    return () => {
+      cancelAnimationFrame(rafId);
+      stopLiveVoiceover();
+    };
+  }, [
+    isPlaying,
+    timeline,
+    game.moves,
+    settings.soundEffects,
+    settings.sfxVolume,
+    settings.voiceoverEnabled,
+    settings.voiceoverClips,
+    settings.storySegments,
+    settings.musicVolume,
+    effectiveMusicOn,
+  ]);
+
+  const applyTemplate = (templateId: VideoTemplateId) => {
+    const next = createSettingsFromTemplate(templateId, {
+      videoTitle: settings.videoTitle,
+      whiteName: settings.whiteName,
+      blackName: settings.blackName,
+      whiteRating: settings.whiteRating,
+      blackRating: settings.blackRating,
+      tournamentName: settings.tournamentName,
+      resolution: settings.resolution,
+      fps: settings.fps,
+      channelWatermark: settings.channelWatermark,
+      moveAnnotations: settings.moveAnnotations,
+      showBoardBadges: settings.showBoardBadges,
+      autoEngineArrows: settings.autoEngineArrows,
+      autoImpactFx: settings.autoImpactFx,
+      showOutroSummary: settings.showOutroSummary,
+      captionBgStyle: settings.captionBgStyle,
+      captionPlacement: settings.captionPlacement,
+      whiteAvatarUrl: settings.whiteAvatarUrl,
+      blackAvatarUrl: settings.blackAvatarUrl,
+      customBgDataUrl: settings.customBgDataUrl,
+      musicEnabled: settings.musicEnabled,
+      musicVolume: settings.musicVolume,
+      customMusicDataUrl: settings.customMusicDataUrl,
+      customMusicName: settings.customMusicName,
+      ...(settings.musicEnabled === false || settings.customMusicDataUrl
+        ? { musicTrack: settings.musicTrack }
+        : {}),
+      logoDataUrl: settings.logoDataUrl,
+      logoMode: settings.logoMode,
+      logoOpacity: settings.logoOpacity,
+      logoSize: settings.logoSize,
+      logoDriftSpeed: settings.logoDriftSpeed,
+      showCapturedMaterial: settings.showCapturedMaterial,
+      showClocks: settings.showClocks,
+      showOpeningToast: settings.showOpeningToast,
+      clipStartPly: settings.clipStartPly,
+      clipEndPly: settings.clipEndPly,
+      puzzleMode: settings.puzzleMode,
+      puzzlePly: settings.puzzlePly,
+      puzzleCountdownSec: settings.puzzleCountdownSec,
+      puzzlePrompt: settings.puzzlePrompt,
+      voiceoverEnabled: settings.voiceoverEnabled,
+      voiceoverVoice: settings.voiceoverVoice,
+      voiceoverClips: settings.voiceoverClips,
+      commentaryStyleMode: settings.commentaryStyleMode,
+      storySegments: settings.storySegments,
+      exportQuality: settings.exportQuality,
+      cleanFocusMode: settings.cleanFocusMode,
+      playlist: settings.playlist,
+      chapterDurationSec: settings.chapterDurationSec,
+      viralHookEnabled: settings.viralHookEnabled,
+      viralHookText: settings.viralHookText,
+      viralHookDurationSec: settings.viralHookDurationSec,
+      guessTheEloMode: settings.guessTheEloMode,
+      guessTheEloChoices: settings.guessTheEloChoices,
+      ghostReplayEnabled: settings.ghostReplayEnabled,
+      showHeartbeatMeter: settings.showHeartbeatMeter,
+      showAttackHeatmap: settings.showAttackHeatmap,
+    });
+    onSettingsChange(next);
+  };
+
+  const handleCustomMusicUpload = (file: File) => {
+    if (file.size > 18 * 1024 * 1024) {
+      setVoiceError(
+        lang === 'ar'
+          ? 'حجم الملف الصوتي كبير جداً (الحد الأقصى 18 ميجابايت).'
+          : 'Audio file is too large (max 18 MB).'
+      );
+      return;
+    }
+    const reader = new FileReader();
+    reader.onload = () => {
+      const dataUrl = typeof reader.result === 'string' ? reader.result : '';
+      if (!dataUrl) return;
+      const nextTrack = settings.musicTrack === 'none' ? 'cinematic_tension' : settings.musicTrack;
+      onSettingsChange({
+        ...settings,
+        musicEnabled: true,
+        musicTrack: nextTrack,
+        customMusicDataUrl: dataUrl,
+        customMusicName: file.name,
+      });
+      playLiveAudioTest(nextTrack, settings.musicVolume, settings.sfxVolume, false, true, dataUrl);
+    };
+    reader.readAsDataURL(file);
+  };
+
+  const handleImageUpload = (
+    file: File,
+    maxDim: number,
+    preserveAlpha: boolean,
+    onDone: (dataUrl: string) => void
+  ) => {
+    const reader = new FileReader();
+    reader.onload = () => {
+      const src = typeof reader.result === 'string' ? reader.result : '';
+      if (!src) return;
+      const img = new Image();
+      img.onload = () => {
+        const ratio = Math.min(1, maxDim / Math.max(img.width, img.height, 1));
+        const cw = Math.max(16, Math.round(img.width * ratio));
+        const ch = Math.max(16, Math.round(img.height * ratio));
+        const c = document.createElement('canvas');
+        c.width = cw;
+        c.height = ch;
+        const cx = c.getContext('2d');
+        if (!cx) return;
+        cx.drawImage(img, 0, 0, cw, ch);
+        onDone(c.toDataURL(preserveAlpha ? 'image/png' : 'image/jpeg', 0.88));
+      };
+      img.src = src;
+    };
+    reader.readAsDataURL(file);
+  };
+
+  const handleAutoDirect = async () => {
+    if (autoDirecting) return;
+    const hasPlaylist = Boolean(settings.playlist && settings.playlist.length > 0);
+    if (!hasPlaylist && game.moves.length === 0) return;
+
+    setAutoDirecting(true);
+    try {
+      if (hasPlaylist && settings.playlist) {
+        const updatedPlaylist: PlaylistGameItem[] = [...settings.playlist];
+        const needsEngine = updatedPlaylist.some(
+          (item) => item.game.moves.length > 0 && !item.game.moves.some((m) => Boolean(m.analysis))
+        );
+
+        if (needsEngine) {
+          setAnalyzingEngine(true);
+          setAnalysisPct(0);
+          const engine = new StockfishEngine();
+          try {
+            for (let i = 0; i < updatedPlaylist.length; i++) {
+              const ch = updatedPlaylist[i];
+              if (ch.game.moves.length > 0 && !ch.game.moves.some((m) => Boolean(m.analysis))) {
+                const analyzedMoves = await analyzeFullGameWithStockfish(
+                  engine,
+                  ch.game.moves,
+                  ch.game.initialFen,
+                  Math.min(10, appSettings.stockfishDepth),
+                  (ply, total) => {
+                    const overall = ((i + ply / Math.max(1, total)) / updatedPlaylist.length) * 100;
+                    setAnalysisPct(Math.round(overall));
+                  }
+                );
+                updatedPlaylist[i] = { ...ch, game: { ...ch.game, moves: analyzedMoves } };
+              }
+            }
+          } finally {
+            engine.terminate();
+            setAnalyzingEngine(false);
+          }
+        }
+
+        const directedPlaylist = autoDirectPlaylistItems(updatedPlaylist, settings);
+        const plan0 = generateAutoDirectorPlan(directedPlaylist[0].game, 'en', settings);
+        onGameChange(directedPlaylist[0].game);
+        onSettingsChange({
+          ...settings,
+          playlist: directedPlaylist,
+          moveAnnotations: directedPlaylist[0].moveAnnotations,
+          captionPlacement: 'panel',
+          showBoardBadges: true,
+          autoEngineArrows: true,
+          autoCameraZoom: true,
+          autoImpactFx: true,
+          viralHookText: settings.viralHookText || plan0.suggestedViralHook,
+        });
+        const firstAnnotatedPly = Object.keys(directedPlaylist[0].moveAnnotations || {})
+          .map(Number)
+          .sort((a, b) => a - b)[0];
+        if (firstAnnotatedPly) setSelectedEditPly(firstAnnotatedPly);
+        return;
+      }
+
+      let workingGame = game;
+      const hasAnalysis = game.moves.some((m) => Boolean(m.analysis));
+      if (!hasAnalysis) {
+        setAnalyzingEngine(true);
+        setAnalysisPct(0);
+        const engine = new StockfishEngine();
+        try {
+          const analyzed = await analyzeFullGameWithStockfish(
+            engine,
+            game.moves,
+            game.initialFen,
+            Math.min(10, appSettings.stockfishDepth),
+            (ply, total, updatedMoves) => {
+              setAnalysisPct(Math.round((ply / total) * 100));
+              workingGame = { ...game, moves: updatedMoves };
+              onGameChange(workingGame);
+            }
+          );
+          workingGame = { ...game, moves: analyzed };
+          onGameChange(workingGame);
+        } finally {
+          engine.terminate();
+          setAnalyzingEngine(false);
+        }
+      }
+
+      // English video copy as requested for viral chess videos
+      const plan = generateAutoDirectorPlan(workingGame, 'en', settings);
+      onSettingsChange({
+        ...settings,
+        captionPlacement: 'panel',
+        showBoardBadges: true,
+        autoEngineArrows: true,
+        autoCameraZoom: true,
+        autoImpactFx: true,
+        moveAnnotations: plan.annotations,
+        viralHookText: settings.viralHookText || plan.suggestedViralHook,
+      });
+      const firstAnnotatedPly = Object.keys(plan.annotations).map(Number).sort((a, b) => a - b)[0];
+      if (firstAnnotatedPly) {
+        setSelectedEditPly(firstAnnotatedPly);
+      }
+    } finally {
+      setAutoDirecting(false);
+    }
+  };
+
+  const runFullStoryScriptAnalysis = async (
+    styleOverride?: CommentaryStyleMode
+  ): Promise<{ segments: StoryNarrationSegment[]; nextAnnotations: Record<number, VideoMoveAnnotation> } | null> => {
+    if (game.moves.length === 0) return null;
+    setAnalyzingStory(true);
+    setStoryError(null);
+    setVoiceError(null);
+
+    try {
+      let workingGame = game;
+      const hasAnalyzed = game.moves.some((m) => Boolean(m.analysis));
+      if (!hasAnalyzed) {
+        const engine = new StockfishEngine();
+        try {
+          const analyzed = await analyzeFullGameWithStockfish(
+            engine,
+            game.moves,
+            game.initialFen,
+            Math.min(8, appSettings.stockfishDepth),
+            (ply, total, updatedMoves) => {
+              const pct = Math.round((ply / Math.max(1, total)) * 100);
+              setStoryProgress(`Stockfish ${pct}%`);
+              workingGame = { ...game, moves: updatedMoves };
+              onGameChange(workingGame);
+            }
+          );
+          workingGame = { ...game, moves: analyzed };
+          onGameChange(workingGame);
+        } finally {
+          engine.terminate();
+        }
+      }
+
+      setStoryProgress(lang === 'ar' ? 'تحليل وتقسيم جميني AI...' : 'Gemini AI segmenting...');
+      const styleMode: CommentaryStyleMode = styleOverride || settings.commentaryStyleMode || 'deep';
+      const segments = await generateAiStoryScript(workingGame, settings, lang, styleMode);
+
+      const nextAnnotations: Record<number, VideoMoveAnnotation> = {
+        ...(settings.moveAnnotations || {}),
+      };
+      for (const seg of segments) {
+        if (seg.startPly >= 1 && seg.startPly === seg.endPly) {
+          const existing = nextAnnotations[seg.startPly] || {};
+          nextAnnotations[seg.startPly] = {
+            ...existing,
+            badge: existing.badge ?? seg.badge,
+            zoomScale: existing.zoomScale ?? (seg.zoomScale && seg.zoomScale > 1 ? seg.zoomScale : undefined),
+            highlights:
+              existing.highlights && existing.highlights.length > 0
+                ? existing.highlights
+                : seg.highlightSq
+                ? [{ square: seg.highlightSq, color: seg.badge === 'blunder' ? 'red' : 'gold' }]
+                : existing.highlights,
+          };
+        }
+      }
+
+      onSettingsChange({
+        ...settings,
+        commentaryStyleMode: styleMode,
+        storySegments: segments,
+        moveAnnotations: nextAnnotations,
+      });
+      setIsPlaying(false);
+      setCurrentTime(0);
+      lastVoiceMoveIdxRef.current = '';
+      triggerHaptic('tap').catch(() => {});
+      return { segments, nextAnnotations };
+    } catch (err) {
+      setStoryError(err instanceof Error ? err.message : 'AI story analysis failed');
+      return null;
+    } finally {
+      setAnalyzingStory(false);
+      setStoryProgress('');
+    }
+  };
+
+  const handleGenerateVoiceovers = async () => {
+    if (generatingVoice || analyzingStory || game.moves.length === 0) return;
+    setVoiceError(null);
+    setStoryError(null);
+
+    let activeSegments = settings.storySegments ? [...settings.storySegments] : [];
+    let latestAnnotations = settings.moveAnnotations || {};
+
+    if (activeSegments.length === 0) {
+      const analyzed = await runFullStoryScriptAnalysis();
+      if (!analyzed) return;
+      activeSegments = [...analyzed.segments];
+      latestAnnotations = analyzed.nextAnnotations;
+    }
+
+    setGeneratingVoice(true);
+    const selectedPersona = getGeminiVoicePersona(settings.voiceoverVoice, lang);
+    const voiceStyle = lang === 'ar' ? selectedPersona.styleAr : selectedPersona.styleEn;
+    const updatedSegments = activeSegments.map((s) => ({ ...s }));
+
+    try {
+      let firstAudioB64: string | null = null;
+      let latestSource: 'gemini-tts' | 'android-tts' | null = null;
+
+      for (let i = 0; i < updatedSegments.length; i++) {
+        const seg = updatedSegments[i];
+        if (!seg.text.trim()) continue;
+        setVoiceProgress(`${i + 1} / ${updatedSegments.length}`);
+        const { audioBase64, source } = await synthesizeSpeechClip(seg.text, lang, {
+          voiceName: selectedPersona.id,
+          style: voiceStyle,
+        });
+        const durationSec = await measureAudioDurationSec(audioBase64);
+        updatedSegments[i] = {
+          ...seg,
+          audioBase64,
+          audioDurationSec: Number(durationSec.toFixed(2)),
+        };
+        latestSource = source;
+        if (!firstAudioB64) firstAudioB64 = audioBase64;
+      }
+
+      setVoiceEngineUsed(latestSource);
+      onSettingsChange({
+        ...settings,
+        moveAnnotations: latestAnnotations,
+        voiceoverVoice: selectedPersona.id,
+        voiceoverEnabled: true,
+        storySegments: updatedSegments,
+      });
+      setIsPlaying(false);
+      setCurrentTime(0);
+      lastVoiceMoveIdxRef.current = '';
+      triggerHaptic('success').catch(() => {});
+      if (firstAudioB64) {
+        playVoiceoverClipBase64(firstAudioB64);
+      }
+    } catch (err) {
+      // Preserve any already-generated segments on partial failure
+      if (updatedSegments.some((s) => Boolean(s.audioBase64))) {
+        onSettingsChange({
+          ...settings,
+          moveAnnotations: latestAnnotations,
+          voiceoverVoice: selectedPersona.id,
+          voiceoverEnabled: true,
+          storySegments: updatedSegments,
+        });
+      }
+      setVoiceError(err instanceof Error ? err.message : 'TTS failed');
+    } finally {
+      setGeneratingVoice(false);
+      setVoiceProgress('');
+    }
+  };
+
+  const handlePlayOrSynthesizeSegment = async (seg: StoryNarrationSegment) => {
+    if (playingSegmentId || generatingVoice || analyzingStory) return;
+    setVoiceError(null);
+    setPlayingSegmentId(seg.id);
+    try {
+      let audioToPlay = seg.audioBase64;
+      if (!audioToPlay) {
+        const selectedPersona = getGeminiVoicePersona(settings.voiceoverVoice, lang);
+        const voiceStyle = lang === 'ar' ? selectedPersona.styleAr : selectedPersona.styleEn;
+        const { audioBase64, source } = await synthesizeSpeechClip(seg.text, lang, {
+          voiceName: selectedPersona.id,
+          style: voiceStyle,
+        });
+        const durationSec = await measureAudioDurationSec(audioBase64);
+        audioToPlay = audioBase64;
+        setVoiceEngineUsed(source);
+
+        const nextSegs = (settings.storySegments || []).map((item) =>
+          item.id === seg.id
+            ? { ...item, audioBase64, audioDurationSec: Number(durationSec.toFixed(2)) }
+            : item
+        );
+        onSettingsChange({
+          ...settings,
+          voiceoverVoice: selectedPersona.id,
+          voiceoverEnabled: true,
+          storySegments: nextSegs,
+        });
+      }
+      const anchor = timeline.storyAnchors.find((a) => a.segmentId === seg.id);
+      if (anchor) {
+        setIsPlaying(false);
+        setCurrentTime(Math.min(anchor.endSec - 0.05, anchor.startSec + 0.05));
+      }
+      if (audioToPlay) {
+        playVoiceoverClipBase64(audioToPlay);
+      }
+    } catch (err) {
+      setVoiceError(err instanceof Error ? err.message : 'Segment playback failed');
+    } finally {
+      setPlayingSegmentId(null);
+    }
+  };
+
+  const handleUpdateStorySegmentText = (segId: string, newText: string) => {
+    const nextSegs = (settings.storySegments || []).map((item) =>
+      item.id === segId
+        ? { ...item, text: newText, audioBase64: undefined, audioDurationSec: undefined }
+        : item
+    );
+    onSettingsChange({
+      ...settings,
+      storySegments: nextSegs,
+    });
+  };
+
+  const handlePreviewGeminiVoice = async (voiceId: GeminiVoiceId) => {
+    if (previewingVoiceId || generatingVoice) return;
+    setVoiceError(null);
+    setPreviewingVoiceId(voiceId);
+    onSettingsChange({ ...settings, voiceoverVoice: voiceId });
+    try {
+      const persona = getGeminiVoicePersona(voiceId, lang);
+      const sampleText = lang === 'ar' ? persona.sampleAr : persona.sampleEn;
+      const sampleStyle = lang === 'ar' ? persona.styleAr : persona.styleEn;
+      const { audioBase64, source } = await synthesizeSpeechClip(sampleText, lang, {
+        voiceName: persona.id,
+        style: sampleStyle,
+      });
+      setVoiceEngineUsed(source);
+      playVoiceoverClipBase64(audioBase64);
+      triggerHaptic('tap').catch(() => {});
+    } catch (err) {
+      setVoiceError(err instanceof Error ? err.message : 'Preview failed');
+    } finally {
+      setPreviewingVoiceId(null);
+    }
+  };
+
+  const toggleRecordVoiceForPly = async (ply: number) => {
+    setVoiceError(null);
+    if (recordingPly === ply && mediaRecorderRef.current) {
+      mediaRecorderRef.current.stop();
+      return;
+    }
+    if (mediaRecorderRef.current && mediaRecorderRef.current.state !== 'inactive') {
+      mediaRecorderRef.current.stop();
+    }
+    try {
+      if (!navigator.mediaDevices?.getUserMedia || typeof MediaRecorder === 'undefined') {
+        throw new Error(
+          lang === 'ar'
+            ? 'تسجيل الميكروفون غير مدعوم في هذا المتصفح.'
+            : 'Microphone recording is not supported on this device.'
+        );
+      }
+      const stream = await navigator.mediaDevices.getUserMedia({ audio: true });
+      mediaStreamRef.current = stream;
+      const chunks: BlobPart[] = [];
+      const recorder = new MediaRecorder(stream);
+      mediaRecorderRef.current = recorder;
+
+      recorder.ondataavailable = (ev) => {
+        if (ev.data.size > 0) chunks.push(ev.data);
+      };
+      recorder.onstop = async () => {
+        stream.getTracks().forEach((track) => track.stop());
+        mediaStreamRef.current = null;
+        mediaRecorderRef.current = null;
+        setRecordingPly(null);
+
+        if (chunks.length === 0) return;
+        const blob = new Blob(chunks, { type: recorder.mimeType || 'audio/webm' });
+        const buf = await blob.arrayBuffer();
+        const bytes = new Uint8Array(buf);
+        let binary = '';
+        for (let i = 0; i < bytes.length; i += 0x8000) {
+          binary += String.fromCharCode(...bytes.subarray(i, Math.min(i + 0x8000, bytes.length)));
+        }
+        const b64 = btoa(binary);
+        const nextClips = { ...(settings.voiceoverClips || {}), [ply]: b64 };
+        onSettingsChange({
+          ...settings,
+          voiceoverEnabled: true,
+          voiceoverClips: nextClips,
+        });
+        triggerHaptic('success').catch(() => {});
+        playVoiceoverClipBase64(b64);
+      };
+
+      setRecordingPly(ply);
+      recorder.start();
+    } catch (err) {
+      setRecordingPly(null);
+      setVoiceError(err instanceof Error ? err.message : 'Microphone permission denied');
+    }
+  };
+
+  const handleSaveBrandPreset = async () => {
+    const cleanName = presetNameInput.trim() || `${settings.templateId} (${new Date().toLocaleDateString()})`;
+    const preset: BrandPreset = {
+      id: `preset_${Date.now()}`,
+      name: cleanName,
+      createdAt: Date.now(),
+      settings: {
+        templateId: settings.templateId,
+        boardTheme: settings.boardTheme,
+        pieceTheme: settings.pieceTheme,
+        backgroundId: settings.backgroundId,
+        customBgDataUrl: settings.customBgDataUrl,
+        musicEnabled: settings.musicEnabled,
+        musicTrack: settings.musicTrack,
+        musicVolume: settings.musicVolume,
+        customMusicDataUrl: settings.customMusicDataUrl,
+        customMusicName: settings.customMusicName,
+        sfxVolume: settings.sfxVolume,
+        channelWatermark: settings.channelWatermark,
+        logoDataUrl: settings.logoDataUrl,
+        logoMode: settings.logoMode,
+        logoOpacity: settings.logoOpacity,
+        logoSize: settings.logoSize,
+        logoDriftSpeed: settings.logoDriftSpeed,
+        captionPlacement: settings.captionPlacement,
+        captionBgStyle: settings.captionBgStyle,
+        exportQuality: settings.exportQuality,
+        cleanFocusMode: settings.cleanFocusMode,
+        voiceoverVoice: settings.voiceoverVoice,
+        commentaryStyleMode: settings.commentaryStyleMode,
+      },
+    };
+    await saveBrandPreset(preset);
+    setPresetNameInput('');
+    setBrandPresets(await getAllBrandPresets());
+  };
+
+  const handleGenerateThumbnail = async () => {
+    if (generatingThumb) return;
+    setGeneratingThumb(true);
+    try {
+      const primaryGame = timeline.chapters[0]?.game || game;
+      const url = await generateThumbnailDataUrl(primaryGame, settings, lang, {
+        highlightPly: selectedEditPly || undefined,
+        aspect: settings.aspectRatio === '9:16' ? '9:16' : '16:9',
+      });
+      setGeneratedThumbUrl(url);
+    } finally {
+      setGeneratingThumb(false);
+    }
+  };
+
+  const loadPgnStringOrPlaylist = (rawText: string) => {
+    setImportError(null);
+    const chunks = splitMultiplePgns(rawText);
+    if (chunks.length > 1) {
+      const parsedGames: ParsedGame[] = [];
+      for (const chunk of chunks) {
+        const res = parsePgnOrFen(chunk);
+        if (res.game && res.game.moves.length > 0) {
+          parsedGames.push(res.game);
+        }
+      }
+      if (parsedGames.length > 1) {
+        const items: PlaylistGameItem[] = parsedGames.slice(0, 12).map((g, idx) => ({
+          id: `${g.id}_${idx}`,
+          title: g.title,
+          game: g,
+          chapterNote: g.openingName,
+        }));
+        const first = items[0].game;
+        onGameChange(first);
+        onSettingsChange({
+          ...settings,
+          playlist: items,
+          storySegments: undefined,
+          voiceoverClips: undefined,
+          videoTitle: `${items.length}-Game Chess Compilation`,
+          whiteName: first.headers.White,
+          blackName: first.headers.Black,
+          whiteRating: first.headers.WhiteElo,
+          blackRating: first.headers.BlackElo,
+          tournamentName: first.headers.Event,
+          whiteAvatarUrl: findLocalPlayerPortrait(first.headers.White)?.imageUrl,
+          blackAvatarUrl: findLocalPlayerPortrait(first.headers.Black)?.imageUrl,
+        });
+        setCurrentTime(0);
+        setIsPlaying(false);
+        return;
+      }
+    }
+
+    const parsed = parsePgnOrFen(rawText);
+    if (parsed.error || !parsed.game) {
+      setImportError(parsed.error || 'Could not parse PGN');
+      return;
+    }
+    const g = parsed.game;
+    onGameChange(g);
+    onSettingsChange({
+      ...settings,
+      playlist: undefined,
+      storySegments: undefined,
+      voiceoverClips: undefined,
+      videoTitle: g.title,
+      whiteName: g.headers.White,
+      blackName: g.headers.Black,
+      whiteRating: g.headers.WhiteElo,
+      blackRating: g.headers.BlackElo,
+      tournamentName: g.headers.Event,
+      whiteAvatarUrl: findLocalPlayerPortrait(g.headers.White)?.imageUrl,
+      blackAvatarUrl: findLocalPlayerPortrait(g.headers.Black)?.imageUrl,
+    });
+    setCurrentTime(0);
+    setIsPlaying(false);
+  };
+
+  const handleLoadPgnText = () => {
+    loadPgnStringOrPlaylist(pgnInput);
+  };
+
+  const handleFileUpload = async (file: File) => {
+    const text = await file.text();
+    setPgnInput(text);
+    loadPgnStringOrPlaylist(text);
+  };
+
+  const handleFetchUrl = async () => {
+    if (!urlInput.trim()) return;
+    setFetchingUrl(true);
+    setImportError(null);
+    try {
+      const res = await fetch('/api/import-url', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ url: urlInput.trim() }),
+      });
+      const data = (await res.json()) as { pgn?: string; error?: string };
+      if (!res.ok || !data.pgn) {
+        throw new Error(data.error || 'Failed to import URL');
+      }
+      setPgnInput(data.pgn);
+      loadPgnStringOrPlaylist(data.pgn);
+    } catch (err) {
+      setImportError(err instanceof Error ? err.message : 'Failed to fetch URL');
+    } finally {
+      setFetchingUrl(false);
+    }
+  };
+
+  const handleAnalyzeForVideo = async () => {
+    if (analyzingEngine) {
+      engineAbortRef.current?.abort();
+      setAnalyzingEngine(false);
+      return;
+    }
+    const hasPlaylist = Boolean(settings.playlist && settings.playlist.length > 0);
+    if (!hasPlaylist && game.moves.length === 0) return;
+
+    setAnalyzingEngine(true);
+    setAnalysisPct(0);
+    const controller = new AbortController();
+    engineAbortRef.current = controller;
+    const engine = new StockfishEngine();
+
+    try {
+      if (hasPlaylist && settings.playlist) {
+        const updatedPlaylist: PlaylistGameItem[] = [...settings.playlist];
+        for (let i = 0; i < updatedPlaylist.length; i++) {
+          if (controller.signal.aborted) break;
+          const ch = updatedPlaylist[i];
+          if (ch.game.moves.length > 0) {
+            const analyzedMoves = await analyzeFullGameWithStockfish(
+              engine,
+              ch.game.moves,
+              ch.game.initialFen,
+              Math.min(10, appSettings.stockfishDepth),
+              (ply, total) => {
+                const overall = ((i + ply / Math.max(1, total)) / updatedPlaylist.length) * 100;
+                setAnalysisPct(Math.round(overall));
+              },
+              controller.signal
+            );
+            updatedPlaylist[i] = { ...ch, game: { ...ch.game, moves: analyzedMoves } };
+          }
+        }
+        onGameChange(updatedPlaylist[0].game);
+        onSettingsChange({ ...settings, playlist: updatedPlaylist });
+      } else {
+        const analyzedMoves = await analyzeFullGameWithStockfish(
+          engine,
+          game.moves,
+          game.initialFen,
+          Math.min(10, appSettings.stockfishDepth),
+          (ply, total, updatedMoves) => {
+            setAnalysisPct(Math.round((ply / total) * 100));
+            onGameChange({ ...game, moves: updatedMoves });
+          },
+          controller.signal
+        );
+        onGameChange({ ...game, moves: analyzedMoves });
+      }
+    } catch {
+      // ignore abort
+    } finally {
+      engine.terminate();
+      setAnalyzingEngine(false);
+    }
+  };
+
+  const handleGenerateVideo = async () => {
+    if (game.moves.length === 0 && !(settings.playlist && settings.playlist.length > 0)) {
+      setRenderError(
+        lang === 'ar'
+          ? 'تحتاج المباراة إلى نقلة واحدة على الأقل لإنتاج فيديو.'
+          : 'Please load a game with at least one move before generating a video.'
+      );
+      return;
+    }
+
+    setIsPlaying(false);
+    setRenderError(null);
+    setRenderedProject(null);
+    const controller = new AbortController();
+    renderAbortRef.current = controller;
+
+    try {
+      const result = await generateChessVideoMp4(
+        game,
+        settings,
+        appSettings.encoderPreference,
+        (prog) => setRenderProgress(prog),
+        controller.signal
+      );
+
+      const now = Date.now();
+      const project: VideoProject = {
+        id: `proj_${now}_${Math.random().toString(36).slice(2, 6)}`,
+        name: settings.videoTitle || game.title,
+        createdAt: now,
+        updatedAt: now,
+        game,
+        settings,
+        durationSec: result.durationSec,
+        fileSizeBytes: result.mp4Blob.size,
+        encoderUsed: result.encoderUsed,
+        thumbnailDataUrl: result.thumbnailDataUrl,
+        mp4Blob: result.mp4Blob,
+      };
+
+      onProjectSaved(project);
+      setRenderedProject(project);
+      triggerHaptic('success').catch(() => {});
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : 'Video generation failed.';
+      if (msg !== 'Render cancelled') {
+        setRenderError(msg);
+      }
+      setRenderProgress((p) => ({ ...p, stage: 'error', message: msg }));
+    }
+  };
+
+  const handleDownloadMp4 = (proj: VideoProject) => {
+    if (!proj.mp4Blob) return;
+    saveAndShareBlob({
+      blob: proj.mp4Blob,
+      filename: `${proj.name}.mp4`,
+      mimeType: 'video/mp4',
+      title: proj.name,
+      shareImmediately: false,
+    }).catch(() => {});
+  };
+
+  const buildSeededPlaylist = (): PlaylistGameItem[] => {
+    if (settings.playlist && settings.playlist.length > 0) {
+      return [...settings.playlist];
+    }
+    if (game.moves.length > 0) {
+      return [
+        {
+          id: `${game.id}_0`,
+          title: game.title,
+          game,
+          moveAnnotations: settings.moveAnnotations,
+          clipStartPly: settings.clipStartPly,
+          clipEndPly: settings.clipEndPly,
+          chapterNote: game.openingName,
+        },
+      ];
+    }
+    return [];
+  };
+
+  const addGameToPlaylist = (g: ParsedGame, note?: string) => {
+    const base = buildSeededPlaylist();
+    const item: PlaylistGameItem = {
+      id: `${g.id}_${Date.now().toString(36)}`,
+      title: g.title,
+      game: g,
+      chapterNote: note || g.openingName,
+    };
+    const nextPlaylist = [...base, item];
+    onSettingsChange({
+      ...settings,
+      playlist: nextPlaylist,
+      videoTitle:
+        nextPlaylist.length > 1
+          ? `${nextPlaylist.length}-Game Chess Compilation`
+          : settings.videoTitle || g.title,
+    });
+  };
+
+  const movePlaylistItem = (index: number, delta: -1 | 1) => {
+    if (!settings.playlist) return;
+    const target = index + delta;
+    if (target < 0 || target >= settings.playlist.length) return;
+    const next = [...settings.playlist];
+    const [moved] = next.splice(index, 1);
+    next.splice(target, 0, moved);
+    onSettingsChange({ ...settings, playlist: next });
+    setCurrentTime(0);
+  };
+
+  const removePlaylistItem = (index: number) => {
+    if (!settings.playlist) return;
+    const next = settings.playlist.filter((_, idx) => idx !== index);
+    onSettingsChange({
+      ...settings,
+      playlist: next.length > 0 ? next : undefined,
+    });
+    setCurrentTime(0);
+  };
+
+  const handleLoadThreeTrapsPack = () => {
+    const { items } = buildPlaylistFromTraps(['legals_trap', 'stafford_gambit', 'englund_gambit']);
+    if (items.length === 0) return;
+    const directed = autoDirectPlaylistItems(items, settings);
+    const first = directed[0].game;
+    onGameChange(first);
+    onSettingsChange({
+      ...settings,
+      playlist: directed,
+      moveAnnotations: directed[0].moveAnnotations,
+      videoTitle: 'Top 3 Deadliest Chess Traps',
+      whiteName: first.headers.White,
+      blackName: first.headers.Black,
+      whiteRating: first.headers.WhiteElo,
+      blackRating: first.headers.BlackElo,
+      tournamentName: 'Viral Chess Traps Pack',
+      whiteAvatarUrl: findLocalPlayerPortrait(first.headers.White)?.imageUrl,
+      blackAvatarUrl: findLocalPlayerPortrait(first.headers.Black)?.imageUrl,
+      viralHookEnabled: true,
+      viralHookText: '3 CHESS TRAPS THAT END THE GAME IN 8 MOVES!!',
+      ghostReplayEnabled: true,
+      showHeartbeatMeter: true,
+      captionPlacement: 'panel',
+    });
+    setCurrentTime(0);
+    setIsPlaying(false);
+  };
+
+  const jumpPreviewToPly = (ply: number, playSfx = false, chapterIndex = 0) => {
+    setIsPlaying(false);
+    const slot =
+      timeline.moveSlots.find((s) => s.chapterIndex === chapterIndex && s.ply === ply) ||
+      timeline.moveSlots.find((s) => s.ply === ply);
+    if (!slot) return;
+    const landPreviewTime = Math.min(
+      slot.endSec - 0.02,
+      slot.glideEndSec + Math.max(0.04, (slot.endSec - slot.glideEndSec) * 0.35)
+    );
+    setCurrentTime(landPreviewTime);
+    setSelectedEditPly(ply);
+    const slotGame = timeline.chapters[slot.chapterIndex]?.game || game;
+    const move = slotGame.moves[slot.plyIndex];
+    if (move) {
+      setNewArrowFrom(move.from);
+      setNewArrowTo(move.to);
+      setNewHighlightSq(move.to);
+      if (playSfx && settings.soundEffects) {
+        playLiveMoveSound(move, settings.sfxVolume);
+      }
+    }
+  };
+
+  const updateMoveAnnotation = (ply: number, patch: Partial<VideoMoveAnnotation>) => {
+    const prevAll = settings.moveAnnotations || {};
+    const prevAnn = prevAll[ply] || {};
+    const merged: VideoMoveAnnotation = { ...prevAnn, ...patch };
+    const nextPlaylist =
+      settings.playlist && settings.playlist.length > 0
+        ? settings.playlist.map((item, idx) =>
+            idx === 0
+              ? { ...item, moveAnnotations: { ...(item.moveAnnotations || {}), [ply]: merged } }
+              : item
+          )
+        : settings.playlist;
+    onSettingsChange({
+      ...settings,
+      playlist: nextPlaylist,
+      moveAnnotations: {
+        ...prevAll,
+        [ply]: merged,
+      },
+    });
+  };
+
+  const clearMoveAnnotation = (ply: number) => {
+    const prevAll = { ...(settings.moveAnnotations || {}) };
+    delete prevAll[ply];
+    const nextPlaylist =
+      settings.playlist && settings.playlist.length > 0
+        ? settings.playlist.map((item, idx) =>
+            idx === 0 ? { ...item, moveAnnotations: prevAll } : item
+          )
+        : settings.playlist;
+    onSettingsChange({
+      ...settings,
+      playlist: nextPlaylist,
+      moveAnnotations: prevAll,
+    });
+  };
+
+  const stepMove = (delta: number) => {
+    setIsPlaying(false);
+    const slots = timeline.moveSlots;
+    if (slots.length === 0) return;
+    let currentSlotIdx = -1;
+    if (currentTime >= timeline.movesEnd) {
+      currentSlotIdx = slots.length - 1;
+    } else if (currentTime >= timeline.introEnd) {
+      const idx = slots.findIndex((s) => currentTime >= s.startSec && currentTime < s.endSec);
+      if (idx >= 0) {
+        currentSlotIdx = idx;
+      } else {
+        // Between chapters (chapter slate): find next slot after currentTime
+        const nextIdx = slots.findIndex((s) => s.startSec >= currentTime);
+        currentSlotIdx = nextIdx > 0 ? nextIdx - 1 : -1;
+      }
+    }
+    const targetSlotIdx = Math.max(-1, Math.min(slots.length - 1, currentSlotIdx + delta));
+    if (targetSlotIdx < 0) {
+      setCurrentTime(0);
+    } else {
+      const targetSlot = slots[targetSlotIdx];
+      jumpPreviewToPly(targetSlot.ply, true, targetSlot.chapterIndex);
+    }
+  };
+
+  const isRendering =
+    renderProgress.stage === 'preparing' ||
+    renderProgress.stage === 'audio' ||
+    renderProgress.stage === 'frames' ||
+    renderProgress.stage === 'encoding' ||
+    renderProgress.stage === 'saving';
+
+  return (
+    <div className="grid grid-cols-1 xl:grid-cols-12 gap-6 pb-10">
+      {/* Left/Main Preview & Render Stage */}
+      <div className="xl:col-span-7 space-y-4">
+        <div className="rounded-2xl border border-white/10 bg-[#12151C] p-4 sm:p-5 space-y-4">
+          <div className="flex flex-wrap items-center justify-between gap-3">
+            <div>
+              <h1 className="text-lg font-bold text-white">{t.studio.title}</h1>
+              <p className="text-xs text-gray-400 font-mono tabular-nums mt-0.5">
+                {settings.aspectRatio} · {settings.resolution} · {settings.fps} fps · {t.studio.estimatedDuration}:{' '}
+                {timeline.totalDuration.toFixed(1)}s
+              </p>
+            </div>
+
+            <div className="flex items-center gap-2">
+              <button
+                type="button"
+                onClick={() => onSettingsChange({ ...settings, boardFlipped: !settings.boardFlipped })}
+                className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-white/6 hover:bg-white/12 text-xs font-medium text-gray-200 transition-colors cursor-pointer"
+              >
+                <FlipVertical2 className="w-3.5 h-3.5" />
+                <span>{t.actions.flipBoard}</span>
+              </button>
+            </div>
+          </div>
+
+          {/* Live Video Canvas Viewport */}
+          <div className="w-full rounded-xl bg-[#080A0E] border border-white/8 p-3 flex items-center justify-center min-h-[320px] max-h-[540px]">
+            <canvas
+              ref={canvasRef}
+              width={previewDims.width}
+              height={previewDims.height}
+              className="max-w-full max-h-[490px] w-auto h-auto rounded-lg shadow-2xl"
+            />
+          </div>
+
+          {/* Playback Controls */}
+          <div className="space-y-3">
+            <div className="flex items-center gap-3">
+              <span className="text-xs font-mono tabular-nums text-gray-400 w-12">
+                {currentTime.toFixed(1)}s
+              </span>
+              <input
+                type="range"
+                min={0}
+                max={timeline.totalDuration}
+                step={0.05}
+                value={currentTime}
+                onChange={(e) => {
+                  setIsPlaying(false);
+                  setCurrentTime(Number(e.target.value));
+                }}
+                aria-label="Video Timeline Scrubber"
+                className="flex-1 accent-[#D4A853] cursor-pointer"
+              />
+              <span className="text-xs font-mono tabular-nums text-gray-400 w-12 text-end">
+                {timeline.totalDuration.toFixed(1)}s
+              </span>
+            </div>
+
+            <div className="flex flex-wrap items-center justify-between gap-3">
+              <div className="flex items-center gap-1.5">
+                <button
+                  type="button"
+                  onClick={() => {
+                    setIsPlaying(false);
+                    setCurrentTime(0);
+                    lastSoundMoveIdxRef.current = '';
+                    lastVoiceMoveIdxRef.current = '';
+                  }}
+                  aria-label={t.actions.reset}
+                  className="p-2 rounded-lg bg-white/6 hover:bg-white/12 text-gray-200 transition-colors cursor-pointer"
+                >
+                  <RotateCcw className="w-4 h-4" />
+                </button>
+                <button
+                  type="button"
+                  onClick={() => stepMove(-1)}
+                  aria-label="Previous Move"
+                  className="p-2 rounded-lg bg-white/6 hover:bg-white/12 text-gray-200 transition-colors cursor-pointer"
+                >
+                  <SkipBack className="w-4 h-4" />
+                </button>
+                <button
+                  type="button"
+                  onClick={() => {
+                    if (currentTime >= timeline.totalDuration - 0.05) {
+                      setCurrentTime(0);
+                      lastSoundMoveIdxRef.current = '';
+                      lastVoiceMoveIdxRef.current = '';
+                    }
+                    setIsPlaying((p) => !p);
+                  }}
+                  className="inline-flex items-center gap-2 px-4 py-2 rounded-lg bg-white/12 hover:bg-white/20 text-white text-xs font-semibold transition-colors cursor-pointer"
+                >
+                  {isPlaying ? <Pause className="w-4 h-4" /> : <Play className="w-4 h-4" />}
+                  <span>{isPlaying ? 'Pause' : t.actions.preview}</span>
+                </button>
+                <button
+                  type="button"
+                  onClick={() => stepMove(1)}
+                  aria-label="Next Move"
+                  className="p-2 rounded-lg bg-white/6 hover:bg-white/12 text-gray-200 transition-colors cursor-pointer"
+                >
+                  <SkipForward className="w-4 h-4" />
+                </button>
+              </div>
+
+              {!isRendering ? (
+                <button
+                  type="button"
+                  onClick={handleGenerateVideo}
+                  className="inline-flex items-center gap-2 px-5 py-2.5 rounded-lg bg-[#D4A853] hover:bg-[#E2BA6A] text-[#0B0D11] text-sm font-bold transition-colors whitespace-nowrap shrink-0 cursor-pointer"
+                >
+                  <Film className="w-4 h-4" />
+                  <span>{t.actions.generateVideo}</span>
+                </button>
+              ) : (
+                <button
+                  type="button"
+                  onClick={() => renderAbortRef.current?.abort()}
+                  className="inline-flex items-center gap-2 px-4 py-2.5 rounded-lg bg-red-500/20 hover:bg-red-500/30 border border-red-500/40 text-red-300 text-xs font-semibold whitespace-nowrap shrink-0 cursor-pointer"
+                >
+                  <Square className="w-3.5 h-3.5 fill-current" />
+                  <span>{t.actions.cancelRender}</span>
+                </button>
+              )}
+            </div>
+          </div>
+
+          {/* Real Render Progress */}
+          {isRendering && (
+            <div className="rounded-xl border border-[#D4A853]/30 bg-[#171C26] p-4 space-y-2.5">
+              <div className="flex items-center justify-between text-xs">
+                <span className="font-semibold text-white">{renderProgress.message}</span>
+                <span className="font-mono tabular-nums text-[#D4A853]">
+                  {renderProgress.percent}% · {renderProgress.encoder.toUpperCase()}
+                </span>
+              </div>
+              <div className="w-full h-2 rounded-full bg-black/40 overflow-hidden">
+                <div
+                  className="h-full bg-[#D4A853] transition-all duration-150"
+                  style={{ width: `${renderProgress.percent}%` }}
+                />
+              </div>
+              <div className="flex items-center justify-between text-[11px] font-mono tabular-nums text-gray-400">
+                <span>
+                  Frames: {renderProgress.currentFrame} / {renderProgress.totalFrames}
+                </span>
+                <span>
+                  Elapsed: {renderProgress.elapsedSec.toFixed(1)}s
+                  {renderProgress.etaSec > 0 ? ` · ETA: ${renderProgress.etaSec.toFixed(1)}s` : ''}
+                </span>
+              </div>
+            </div>
+          )}
+
+          {renderError && (
+            <div className="rounded-xl border border-red-500/30 bg-red-950/30 p-3.5 text-xs text-red-200">
+              {renderError}
+            </div>
+          )}
+
+          {/* Rendered MP4 Ready Banner */}
+          {renderedProject && !isRendering && (
+            <div className="rounded-xl border border-emerald-500/35 bg-emerald-950/25 p-4 flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+              <div className="flex items-center gap-3">
+                <CheckCircle2 className="w-5 h-5 text-emerald-400 shrink-0" />
+                <div>
+                  <p className="text-sm font-semibold text-white">{t.studio.renderComplete}</p>
+                  <p className="text-xs text-gray-300 font-mono tabular-nums">
+                    {renderedProject.settings.resolution} · {renderedProject.settings.aspectRatio} ·{' '}
+                    {((renderedProject.fileSizeBytes || 0) / (1024 * 1024)).toFixed(2)} MB ·{' '}
+                    {renderedProject.encoderUsed?.toUpperCase()}
+                  </p>
+                </div>
+              </div>
+              <div className="flex items-center gap-2">
+                <button
+                  type="button"
+                  onClick={() => onPreviewProject(renderedProject)}
+                  className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-lg bg-white/12 hover:bg-white/20 text-xs font-semibold text-white whitespace-nowrap cursor-pointer"
+                >
+                  <Play className="w-3.5 h-3.5" />
+                  <span>{t.studio.playRenderedVideo}</span>
+                </button>
+                <button
+                  type="button"
+                  onClick={() => handleDownloadMp4(renderedProject)}
+                  className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-lg bg-[#D4A853] hover:bg-[#E2BA6A] text-xs font-bold text-[#0B0D11] whitespace-nowrap cursor-pointer"
+                >
+                  <Download className="w-3.5 h-3.5" />
+                  <span>{t.actions.downloadMp4}</span>
+                </button>
+              </div>
+            </div>
+          )}
+        </div>
+      </div>
+
+      {/* Right Studio Customization Inspector */}
+      <div className="xl:col-span-5">
+        <div className="rounded-2xl border border-white/10 bg-[#12151C] overflow-hidden">
+          {/* Segmented Studio Tabs */}
+          <div className="grid grid-cols-5 border-b border-white/8 bg-[#0E1117]">
+            {(
+              [
+                ['template', t.studio.tabs.template],
+                ['game', t.studio.tabs.game],
+                ['style', t.studio.tabs.style],
+                ['effects', t.studio.tabs.effects],
+                ['audio', t.studio.tabs.audio],
+              ] as Array<[StudioTab, string]>
+            ).map(([id, label]) => (
+              <button
+                key={id}
+                type="button"
+                onClick={() => setActiveTab(id)}
+                className={`py-3 px-1.5 text-[11px] sm:text-xs font-semibold transition-colors whitespace-nowrap truncate cursor-pointer border-b-2 ${
+                  activeTab === id
+                    ? 'border-[#D4A853] text-[#D4A853] bg-[#141821]'
+                    : 'border-transparent text-gray-400 hover:text-gray-200'
+                }`}
+              >
+                {label}
+              </button>
+            ))}
+          </div>
+
+          <div className="p-5 max-h-[680px] overflow-y-auto space-y-5">
+            {/* TAB 1: TEMPLATES */}
+            {activeTab === 'template' && (
+              <div className="space-y-3">
+                <p className="text-xs text-gray-400">
+                  {lang === 'ar'
+                    ? 'اختر قالباً لضبط نسبة العرض والموسيقى والألوان تلقائياً.'
+                    : 'Select any of the 10 production templates to configure layout, pacing, and visual identity.'}
+                </p>
+                <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
+                  {VIDEO_TEMPLATES.map((tpl) => {
+                    const selected = settings.templateId === tpl.id;
+                    return (
+                      <button
+                        key={tpl.id}
+                        type="button"
+                        onClick={() => applyTemplate(tpl.id)}
+                        className={`text-start p-3.5 rounded-xl border transition-colors cursor-pointer ${
+                          selected
+                            ? 'bg-[#1A202C] border-[#D4A853]'
+                            : 'bg-[#0E1117] border-white/8 hover:border-white/20'
+                        }`}
+                      >
+                        <div className="flex items-center justify-between gap-2 mb-1">
+                          <span className="text-xs font-bold text-white truncate">
+                            {lang === 'ar' ? tpl.nameAr : tpl.nameEn}
+                          </span>
+                          <span
+                            className="w-2.5 h-2.5 rounded-full shrink-0"
+                            style={{ backgroundColor: tpl.accentColor }}
+                          />
+                        </div>
+                        <p className="text-[11px] font-mono text-gray-400">
+                          {lang === 'ar' ? tpl.categoryAr : tpl.categoryEn}
+                        </p>
+                        <p className="text-[11px] text-gray-400 mt-1.5 line-clamp-2">
+                          {lang === 'ar' ? tpl.descriptionAr : tpl.descriptionEn}
+                        </p>
+                      </button>
+                    );
+                  })}
+                </div>
+              </div>
+            )}
+
+            {/* TAB 2: GAME, PLAYLIST & STOCKFISH */}
+            {activeTab === 'game' && (
+              <div className="space-y-4">
+                {/* Multi-Game Video Playlist Manager */}
+                <div className="rounded-xl border border-[#D4A853]/35 bg-gradient-to-br from-[#D4A853]/10 to-[#0E1117] p-3.5 space-y-3">
+                  <div className="flex items-center justify-between gap-2">
+                    <div className="flex items-center gap-2 text-xs font-bold text-white">
+                      <Layers className="w-4 h-4 text-[#D4A853]" />
+                      <span>{t.studio.playlistTitle}</span>
+                    </div>
+                    <span className="text-[11px] font-mono text-[#D4A853] font-bold">
+                      {settings.playlist?.length || 0} {lang === 'ar' ? 'مباريات' : 'Games'}
+                    </span>
+                  </div>
+
+                  <div className="grid grid-cols-2 gap-2">
+                    <button
+                      type="button"
+                      disabled={game.moves.length === 0}
+                      onClick={() => addGameToPlaylist(game)}
+                      className="inline-flex items-center justify-center gap-1.5 px-2.5 py-2 rounded-lg bg-white/10 hover:bg-white/16 text-white text-[11px] font-semibold cursor-pointer disabled:opacity-45"
+                    >
+                      <Plus className="w-3.5 h-3.5 text-[#D4A853]" />
+                      <span className="truncate">{t.studio.playlistAddCurrent}</span>
+                    </button>
+                    <button
+                      type="button"
+                      onClick={handleLoadThreeTrapsPack}
+                      className="inline-flex items-center justify-center gap-1.5 px-2.5 py-2 rounded-lg bg-[#D4A853] hover:bg-[#E2BA6A] text-[#0B0D11] text-[11px] font-bold cursor-pointer"
+                    >
+                      <Flame className="w-3.5 h-3.5" />
+                      <span className="truncate">{t.studio.playlistAddTraps}</span>
+                    </button>
+                  </div>
+
+                  <div>
+                    <select
+                      value=""
+                      onChange={(e) => {
+                        const trap = VIRAL_TRAPS.find((tr) => tr.id === e.target.value);
+                        if (!trap) return;
+                        const parsed = parsePgnOrFen(trap.pgn);
+                        if (parsed.game) {
+                          addGameToPlaylist({ ...parsed.game, title: trap.title }, trap.tagline);
+                        }
+                      }}
+                      className="w-full rounded-lg bg-[#0B0D11] border border-white/12 px-2.5 py-1.5 text-xs text-gray-200 focus:border-[#D4A853] focus:outline-none"
+                    >
+                      <option value="">
+                        {lang === 'ar' ? '+ أضف فخاً فيروسياً للقائمة...' : '+ Add a Viral Chess Trap to Playlist...'}
+                      </option>
+                      {VIRAL_TRAPS.map((tr) => (
+                        <option key={tr.id} value={tr.id}>
+                          {tr.title} ({Math.ceil(tr.pliesCount / 2)}m)
+                        </option>
+                      ))}
+                    </select>
+                  </div>
+
+                  {(!settings.playlist || settings.playlist.length === 0) ? (
+                    <p className="text-[11px] text-gray-400 leading-relaxed">
+                      {t.studio.playlistEmptyHint}
+                    </p>
+                  ) : (
+                    <div className="space-y-2">
+                      <div className="space-y-1.5 max-h-44 overflow-y-auto pr-0.5">
+                        {settings.playlist.map((item, idx) => {
+                          const chInfo = timeline.chapters[idx];
+                          return (
+                            <div
+                              key={item.id}
+                              className="flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg bg-[#0B0D11] border border-white/10 text-xs"
+                            >
+                              <span className="font-mono text-[11px] font-bold text-[#D4A853] w-5 shrink-0">
+                                #{idx + 1}
+                              </span>
+                              <button
+                                type="button"
+                                onClick={() => {
+                                  setIsPlaying(false);
+                                  onGameChange(item.game);
+                                  if (chInfo) setCurrentTime(chInfo.startSec);
+                                }}
+                                className="flex-1 min-w-0 text-start truncate text-gray-200 hover:text-white font-medium cursor-pointer"
+                              >
+                                {item.title}
+                              </button>
+                              <span className="text-[10px] font-mono text-gray-400 shrink-0">
+                                {item.game.result}
+                              </span>
+                              <button
+                                type="button"
+                                disabled={idx === 0}
+                                onClick={() => movePlaylistItem(idx, -1)}
+                                aria-label="Move Up"
+                                className="p-1 text-gray-400 hover:text-white disabled:opacity-30 cursor-pointer"
+                              >
+                                <ArrowUp className="w-3 h-3" />
+                              </button>
+                              <button
+                                type="button"
+                                disabled={idx === settings.playlist!.length - 1}
+                                onClick={() => movePlaylistItem(idx, 1)}
+                                aria-label="Move Down"
+                                className="p-1 text-gray-400 hover:text-white disabled:opacity-30 cursor-pointer"
+                              >
+                                <ArrowDown className="w-3 h-3" />
+                              </button>
+                              <button
+                                type="button"
+                                onClick={() => removePlaylistItem(idx)}
+                                aria-label="Remove"
+                                className="p-1 text-red-400 hover:text-red-300 cursor-pointer"
+                              >
+                                <Trash2 className="w-3 h-3" />
+                              </button>
+                            </div>
+                          );
+                        })}
+                      </div>
+
+                      <div className="flex items-center justify-between gap-3 pt-1">
+                        <div className="flex-1">
+                          <div className="flex justify-between text-[10px] text-gray-300 mb-0.5">
+                            <span>{t.studio.playlistChapterDuration}</span>
+                            <span className="font-mono text-[#D4A853]">
+                              {(settings.chapterDurationSec ?? 2.2).toFixed(1)}s
+                            </span>
+                          </div>
+                          <input
+                            type="range"
+                            min={0.8}
+                            max={4.5}
+                            step={0.2}
+                            value={settings.chapterDurationSec ?? 2.2}
+                            onChange={(e) =>
+                              onSettingsChange({
+                                ...settings,
+                                chapterDurationSec: Number(e.target.value),
+                              })
+                            }
+                            className="w-full accent-[#D4A853]"
+                          />
+                        </div>
+                        <button
+                          type="button"
+                          onClick={() => {
+                            onSettingsChange({ ...settings, playlist: undefined });
+                            setCurrentTime(0);
+                          }}
+                          className="px-2.5 py-1.5 rounded-lg bg-red-500/15 hover:bg-red-500/25 text-red-300 text-[10px] font-semibold cursor-pointer shrink-0"
+                        >
+                          {lang === 'ar' ? 'مسح القائمة' : 'Clear'}
+                        </button>
+                      </div>
+                    </div>
+                  )}
+                </div>
+
+                <div>
+                  <label className="block text-xs font-medium text-gray-300 mb-1.5">
+                    {t.importCenter.database}
+                  </label>
+                  <select
+                    value=""
+                    onChange={(e) => {
+                      const entry = CURATED_GAMES.find((g) => g.id === e.target.value);
+                      if (!entry) return;
+                      setPgnInput(entry.pgn);
+                      const parsed = parsePgnOrFen(entry.pgn);
+                      if (parsed.game) {
+                        onGameChange(parsed.game);
+                        onSettingsChange({
+                          ...settings,
+                          playlist: undefined,
+                          videoTitle: parsed.game.title,
+                          whiteName: parsed.game.headers.White,
+                          blackName: parsed.game.headers.Black,
+                          whiteRating: parsed.game.headers.WhiteElo,
+                          blackRating: parsed.game.headers.BlackElo,
+                          tournamentName: parsed.game.headers.Event,
+                          whiteAvatarUrl: findLocalPlayerPortrait(parsed.game.headers.White)?.imageUrl,
+                          blackAvatarUrl: findLocalPlayerPortrait(parsed.game.headers.Black)?.imageUrl,
+                        });
+                        setCurrentTime(0);
+                      }
+                    }}
+                    className="w-full rounded-lg bg-[#0B0D11] border border-white/12 px-3 py-2 text-xs text-gray-100 focus:border-[#D4A853] focus:outline-none"
+                  >
+                    <option value="">
+                      {lang === 'ar' ? '— اختر مباراة كلاسيكية —' : '— Select a Master Game —'}
+                    </option>
+                    {CURATED_GAMES.map((g) => (
+                      <option key={g.id} value={g.id}>
+                        {lang === 'ar' ? g.titleAr : g.titleEn}
+                      </option>
+                    ))}
+                  </select>
+                </div>
+
+                {/* Stockfish Pre-Evaluation for Video */}
+                <div className="rounded-xl border border-white/10 bg-[#0E1117] p-3.5 space-y-2.5">
+                  <div className="flex items-center justify-between gap-2">
+                    <div className="flex items-center gap-2 text-xs font-semibold text-white">
+                      <Cpu className="w-4 h-4 text-[#34D399]" />
+                      <span>{t.studio.runEngineForVideo}</span>
+                    </div>
+                    {analyzingEngine && (
+                      <span className="text-xs font-mono text-[#34D399] tabular-nums">{analysisPct}%</span>
+                    )}
+                  </div>
+                  <button
+                    type="button"
+                    onClick={handleAnalyzeForVideo}
+                    className="w-full py-2 px-3 rounded-lg bg-emerald-500/15 hover:bg-emerald-500/25 border border-emerald-500/30 text-emerald-300 text-xs font-semibold transition-colors cursor-pointer"
+                  >
+                    {analyzingEngine ? t.actions.stopAnalysis : t.actions.analyzeFullGame}
+                  </button>
+                </div>
+
+                {/* URL Importer */}
+                <div className="space-y-1.5">
+                  <label className="block text-xs font-medium text-gray-300">
+                    {t.importCenter.importUrl} (Lichess / Chess.com)
+                  </label>
+                  <div className="flex gap-2">
+                    <input
+                      type="url"
+                      value={urlInput}
+                      onChange={(e) => setUrlInput(e.target.value)}
+                      placeholder="https://lichess.org/..."
+                      className="flex-1 rounded-lg bg-[#0B0D11] border border-white/12 px-3 py-2 text-xs text-gray-100 focus:border-[#D4A853] focus:outline-none"
+                    />
+                    <button
+                      type="button"
+                      disabled={fetchingUrl}
+                      onClick={handleFetchUrl}
+                      className="inline-flex items-center gap-1.5 px-3 py-2 rounded-lg bg-white/10 hover:bg-white/16 text-xs font-medium text-white shrink-0 cursor-pointer disabled:opacity-50"
+                    >
+                      <LinkIcon className="w-3.5 h-3.5" />
+                      <span>{fetchingUrl ? '...' : t.actions.fetchUrl}</span>
+                    </button>
+                  </div>
+                </div>
+
+                {/* PGN Text & Upload */}
+                <div className="space-y-2">
+                  <div className="flex items-center justify-between">
+                    <label className="text-xs font-medium text-gray-300">{t.importCenter.pastePgn}</label>
+                    <label className="inline-flex items-center gap-1.5 text-xs text-[#D4A853] hover:underline cursor-pointer">
+                      <Upload className="w-3.5 h-3.5" />
+                      <span>{t.importCenter.uploadFile}</span>
+                      <input
+                        type="file"
+                        accept=".pgn,.txt"
+                        className="hidden"
+                        onChange={(e) => {
+                          const file = e.target.files?.[0];
+                          if (file) handleFileUpload(file);
+                        }}
+                      />
+                    </label>
+                  </div>
+                  <textarea
+                    rows={5}
+                    value={pgnInput}
+                    onChange={(e) => setPgnInput(e.target.value)}
+                    dir="ltr"
+                    className="w-full rounded-lg bg-[#0B0D11] border border-white/12 p-3 text-xs font-mono text-gray-200 focus:border-[#D4A853] focus:outline-none"
+                  />
+                  {importError && <p className="text-xs text-red-400">{importError}</p>}
+                  <button
+                    type="button"
+                    onClick={handleLoadPgnText}
+                    className="w-full py-2 px-4 rounded-lg bg-[#D4A853] hover:bg-[#E2BA6A] text-[#0B0D11] text-xs font-bold transition-colors cursor-pointer"
+                  >
+                    {t.actions.loadGame}
+                  </button>
+                </div>
+              </div>
+            )}
+
+            {/* TAB 3: VISUALS & METADATA */}
+            {activeTab === 'style' && (
+              <div className="space-y-4">
+                <div>
+                  <label className="block text-xs font-medium text-gray-300 mb-1">{t.studio.videoTitle}</label>
+                  <input
+                    type="text"
+                    value={settings.videoTitle}
+                    onChange={(e) => onSettingsChange({ ...settings, videoTitle: e.target.value })}
+                    className="w-full rounded-lg bg-[#0B0D11] border border-white/12 px-3 py-2 text-xs text-white focus:border-[#D4A853] focus:outline-none"
+                  />
+                </div>
+
+                <div className="grid grid-cols-3 gap-2">
+                  <div className="col-span-2">
+                    <label className="block text-xs font-medium text-gray-300 mb-1">{t.studio.whitePlayer}</label>
+                    <input
+                      type="text"
+                      value={settings.whiteName}
+                      onChange={(e) => {
+                        const nextName = e.target.value;
+                        const matched = findLocalPlayerPortrait(nextName);
+                        onSettingsChange({
+                          ...settings,
+                          whiteName: nextName,
+                          ...(isAutoMatchedPortraitUrl(settings.whiteAvatarUrl)
+                            ? { whiteAvatarUrl: matched?.imageUrl }
+                            : {}),
+                        });
+                      }}
+                      className="w-full rounded-lg bg-[#0B0D11] border border-white/12 px-3 py-2 text-xs text-white focus:border-[#D4A853] focus:outline-none"
+                    />
+                  </div>
+                  <div>
+                    <label className="block text-xs font-medium text-gray-300 mb-1">{t.studio.rating}</label>
+                    <input
+                      type="text"
+                      value={settings.whiteRating}
+                      onChange={(e) => onSettingsChange({ ...settings, whiteRating: e.target.value })}
+                      className="w-full rounded-lg bg-[#0B0D11] border border-white/12 px-3 py-2 text-xs font-mono text-white focus:border-[#D4A853] focus:outline-none"
+                    />
+                  </div>
+                </div>
+
+                <div className="grid grid-cols-3 gap-2">
+                  <div className="col-span-2">
+                    <label className="block text-xs font-medium text-gray-300 mb-1">{t.studio.blackPlayer}</label>
+                    <input
+                      type="text"
+                      value={settings.blackName}
+                      onChange={(e) => {
+                        const nextName = e.target.value;
+                        const matched = findLocalPlayerPortrait(nextName);
+                        onSettingsChange({
+                          ...settings,
+                          blackName: nextName,
+                          ...(isAutoMatchedPortraitUrl(settings.blackAvatarUrl)
+                            ? { blackAvatarUrl: matched?.imageUrl }
+                            : {}),
+                        });
+                      }}
+                      className="w-full rounded-lg bg-[#0B0D11] border border-white/12 px-3 py-2 text-xs text-white focus:border-[#D4A853] focus:outline-none"
+                    />
+                  </div>
+                  <div>
+                    <label className="block text-xs font-medium text-gray-300 mb-1">{t.studio.rating}</label>
+                    <input
+                      type="text"
+                      value={settings.blackRating}
+                      onChange={(e) => onSettingsChange({ ...settings, blackRating: e.target.value })}
+                      className="w-full rounded-lg bg-[#0B0D11] border border-white/12 px-3 py-2 text-xs font-mono text-white focus:border-[#D4A853] focus:outline-none"
+                    />
+                  </div>
+                </div>
+
+                <div>
+                  <label className="block text-xs font-medium text-gray-300 mb-1">{t.studio.tournament}</label>
+                  <input
+                    type="text"
+                    value={settings.tournamentName}
+                    onChange={(e) => onSettingsChange({ ...settings, tournamentName: e.target.value })}
+                    className="w-full rounded-lg bg-[#0B0D11] border border-white/12 px-3 py-2 text-xs text-white focus:border-[#D4A853] focus:outline-none"
+                  />
+                </div>
+
+                <div>
+                  <label className="block text-xs font-medium text-gray-300 mb-1.5">{t.studio.boardTheme}</label>
+                  <div className="grid grid-cols-2 gap-2">
+                    {Object.values(BOARD_THEMES).map((bt) => (
+                      <button
+                        key={bt.id}
+                        type="button"
+                        onClick={() => onSettingsChange({ ...settings, boardTheme: bt.id })}
+                        className={`flex items-center gap-2.5 p-2 rounded-lg border text-xs cursor-pointer ${
+                          settings.boardTheme === bt.id
+                            ? 'border-[#D4A853] bg-[#1A202C] text-white'
+                            : 'border-white/8 bg-[#0B0D11] text-gray-300'
+                        }`}
+                      >
+                        <span className="flex w-5 h-5 rounded overflow-hidden shrink-0 border border-white/15">
+                          <span className="w-1/2 h-full" style={{ backgroundColor: bt.lightSquare }} />
+                          <span className="w-1/2 h-full" style={{ backgroundColor: bt.darkSquare }} />
+                        </span>
+                        <span className="truncate">{lang === 'ar' ? bt.nameAr : bt.nameEn}</span>
+                      </button>
+                    ))}
+                  </div>
+                </div>
+
+                <div className="grid grid-cols-2 gap-3">
+                  <div>
+                    <label className="block text-xs font-medium text-gray-300 mb-1">{t.studio.pieceDesign}</label>
+                    <select
+                      value={settings.pieceTheme}
+                      onChange={(e) =>
+                        onSettingsChange({ ...settings, pieceTheme: e.target.value as VideoSettings['pieceTheme'] })
+                      }
+                      className="w-full rounded-lg bg-[#0B0D11] border border-white/12 px-2.5 py-2 text-xs text-white"
+                    >
+                      {Object.values(PIECE_THEMES).map((pt) => (
+                        <option key={pt.id} value={pt.id}>
+                          {lang === 'ar' ? pt.nameAr : pt.nameEn}
+                        </option>
+                      ))}
+                    </select>
+                  </div>
+                  <div>
+                    <label className="block text-xs font-medium text-gray-300 mb-1">{t.studio.background}</label>
+                    <select
+                      value={settings.backgroundId}
+                      onChange={(e) =>
+                        onSettingsChange({ ...settings, backgroundId: e.target.value as VideoSettings['backgroundId'] })
+                      }
+                      className="w-full rounded-lg bg-[#0B0D11] border border-white/12 px-2.5 py-2 text-xs text-white"
+                    >
+                      {Object.values(BACKGROUNDS).map((bg) => (
+                        <option key={bg.id} value={bg.id}>
+                          {lang === 'ar' ? bg.nameAr : bg.nameEn}
+                        </option>
+                      ))}
+                    </select>
+                  </div>
+                </div>
+
+                {/* Editable Custom Video Wallpaper */}
+                <div className="rounded-xl bg-[#0B0D11] border border-white/10 p-3 flex items-center justify-between gap-3">
+                  <div className="flex items-center gap-2.5 min-w-0">
+                    <img
+                      src={settings.customBgDataUrl || '/src/assets/images/silentmate_wallpaper_1796292746838.jpg'}
+                      alt={t.studio.customBgTitle}
+                      className="w-14 h-9 rounded-lg object-cover border border-white/15 shrink-0"
+                    />
+                    <div className="min-w-0">
+                      <p className="text-xs font-semibold text-white truncate">{t.studio.customBgTitle}</p>
+                      <p className="text-[10px] text-gray-400 truncate">
+                        {settings.customBgDataUrl
+                          ? lang === 'ar'
+                            ? 'صورة مخصصة نشطة'
+                            : 'Custom image active'
+                          : lang === 'ar'
+                          ? 'خلفية SilentMate الافتراضية'
+                          : 'SilentMate default backdrop'}
+                      </p>
+                    </div>
+                  </div>
+                  <div className="flex items-center gap-2 shrink-0">
+                    {settings.customBgDataUrl && (
+                      <button
+                        type="button"
+                        onClick={() => onSettingsChange({ ...settings, customBgDataUrl: undefined })}
+                        className="text-[11px] text-red-400 hover:underline cursor-pointer"
+                      >
+                        {t.studio.removeLogo}
+                      </button>
+                    )}
+                    <label className="inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg bg-white/10 hover:bg-white/18 text-white text-[11px] font-semibold cursor-pointer">
+                      <Upload className="w-3 h-3" />
+                      <span>{t.studio.uploadCustomBg}</span>
+                      <input
+                        type="file"
+                        accept="image/*"
+                        className="hidden"
+                        onChange={(e) => {
+                          const file = e.target.files?.[0];
+                          if (file) {
+                            handleImageUpload(file, 1920, false, (dataUrl) => {
+                              onSettingsChange({ ...settings, customBgDataUrl: dataUrl });
+                            });
+                          }
+                        }}
+                      />
+                    </label>
+                  </div>
+                </div>
+
+                <div className="grid grid-cols-2 sm:grid-cols-3 gap-2 pt-1">
+                  {(
+                    [
+                      ['showCoordinates', t.studio.showCoordinates, settings.showCoordinates],
+                      ['showEvalBar', t.studio.showEvalBar, settings.showEvalBar],
+                      ['showMoveBanner', t.studio.showMoveBanner, settings.showMoveBanner],
+                      ['showCapturedMaterial', t.studio.showCapturedMaterial, settings.showCapturedMaterial !== false],
+                      ['showClocks', t.studio.showClocks, settings.showClocks !== false],
+                      ['showOpeningToast', t.studio.showOpeningToast, settings.showOpeningToast !== false],
+                    ] as const
+                  ).map(([key, label, checked]) => (
+                    <label
+                      key={key}
+                      className="flex items-center gap-2 p-2 rounded-lg bg-[#0B0D11] border border-white/8 text-[11px] text-gray-200 cursor-pointer"
+                    >
+                      <input
+                        type="checkbox"
+                        checked={checked}
+                        onChange={(e) => onSettingsChange({ ...settings, [key]: e.target.checked })}
+                        className="accent-[#D4A853]"
+                      />
+                      <span className="truncate">{label}</span>
+                    </label>
+                  ))}
+                </div>
+
+                {/* Player Portrait Photos */}
+                <div className="rounded-xl bg-[#0B0D11] border border-white/10 p-3.5 space-y-2.5">
+                  <div className="flex items-center justify-between gap-2">
+                    <div>
+                      <div className="flex items-center gap-2 text-xs font-bold text-white">
+                        <Camera className="w-3.5 h-3.5 text-[#D4A853]" />
+                        <span>{t.studio.playerAvatarsTitle}</span>
+                      </div>
+                      <p className="text-[10px] text-gray-400 mt-0.5">
+                        {lang === 'ar'
+                          ? `قاعدة بيانات ${CHESS_PLAYERS_COUNT} لاعب شطرنج عالمي تتعرف على الاسم تلقائياً`
+                          : `${CHESS_PLAYERS_COUNT}+ grandmasters & champions matched automatically`}
+                      </p>
+                    </div>
+                    <button
+                      type="button"
+                      onClick={async () => {
+                        const [wUrl, bUrl] = await Promise.all([
+                          resolvePlayerPortraitUrl(settings.whiteName),
+                          resolvePlayerPortraitUrl(settings.blackName),
+                        ]);
+                        onSettingsChange({
+                          ...settings,
+                          whiteAvatarUrl: wUrl ?? undefined,
+                          blackAvatarUrl: bUrl ?? undefined,
+                        });
+                      }}
+                      className="px-2.5 py-1.5 rounded-lg bg-[#D4A853]/15 hover:bg-[#D4A853]/25 border border-[#D4A853]/35 text-[10px] font-semibold text-[#D4A853] shrink-0 cursor-pointer"
+                    >
+                      {t.studio.playerAvatarsAutoBtn}
+                    </button>
+                  </div>
+                  <div className="grid grid-cols-2 gap-2.5">
+                    {(
+                      [
+                        ['whiteAvatarUrl', t.studio.uploadWhitePhoto, settings.whiteAvatarUrl, settings.whiteName],
+                        ['blackAvatarUrl', t.studio.uploadBlackPhoto, settings.blackAvatarUrl, settings.blackName],
+                      ] as const
+                    ).map(([fieldKey, btnLabel, previewUrl, playerName]) => {
+                      const localHit = findLocalPlayerPortrait(playerName);
+                      const isAuto = Boolean(previewUrl && !previewUrl.startsWith('data:'));
+                      return (
+                        <div key={fieldKey} className="flex items-center gap-2 p-2 rounded-lg bg-[#12151C] border border-white/8">
+                          {previewUrl ? (
+                            <img
+                              src={previewUrl}
+                              alt={btnLabel}
+                              className="w-9 h-9 rounded-full object-cover border border-[#D4A853] shrink-0"
+                            />
+                          ) : (
+                            <div className="w-9 h-9 rounded-full bg-white/8 flex items-center justify-center text-gray-400 shrink-0">
+                              <Camera className="w-4 h-4" />
+                            </div>
+                          )}
+                          <div className="flex-1 min-w-0">
+                            <label className="block text-[11px] font-semibold text-[#D4A853] hover:underline cursor-pointer truncate">
+                              <span>{btnLabel}</span>
+                              <input
+                                type="file"
+                                accept="image/*"
+                                className="hidden"
+                                onChange={(e) => {
+                                  const file = e.target.files?.[0];
+                                  if (file) {
+                                    handleImageUpload(file, 256, false, (dataUrl) => {
+                                      onSettingsChange({ ...settings, [fieldKey]: dataUrl });
+                                    });
+                                  }
+                                }}
+                              />
+                            </label>
+                            {isAuto && (
+                              <p className="text-[9px] text-emerald-400 truncate">
+                                {localHit ? localHit.name : t.studio.playerAvatarsMatched}
+                              </p>
+                            )}
+                            {previewUrl && (
+                              <button
+                                type="button"
+                                onClick={() => onSettingsChange({ ...settings, [fieldKey]: undefined })}
+                                className="text-[10px] text-red-400 hover:underline cursor-pointer"
+                              >
+                                {t.studio.removeLogo}
+                              </button>
+                            )}
+                          </div>
+                        </div>
+                      );
+                    })}
+                  </div>
+                </div>
+
+                {/* Channel Brand Presets */}
+                <div className="rounded-xl bg-[#0B0D11] border border-white/10 p-3.5 space-y-2.5">
+                  <div className="flex items-center gap-2 text-xs font-bold text-white">
+                    <Bookmark className="w-3.5 h-3.5 text-[#D4A853]" />
+                    <span>{t.studio.brandPresetsTitle}</span>
+                  </div>
+                  <div className="flex gap-2">
+                    <input
+                      type="text"
+                      value={presetNameInput}
+                      onChange={(e) => setPresetNameInput(e.target.value)}
+                      placeholder={t.studio.presetNamePlaceholder}
+                      className="flex-1 rounded-lg bg-[#12151C] border border-white/12 px-2.5 py-1.5 text-xs text-white focus:border-[#D4A853] focus:outline-none"
+                    />
+                    <button
+                      type="button"
+                      onClick={handleSaveBrandPreset}
+                      className="px-3 py-1.5 rounded-lg bg-[#D4A853] hover:bg-[#E2BA6A] text-[#0B0D11] text-xs font-bold whitespace-nowrap cursor-pointer"
+                    >
+                      {t.studio.savePreset}
+                    </button>
+                  </div>
+                  {brandPresets.length > 0 && (
+                    <div className="flex flex-wrap gap-1.5">
+                      {brandPresets.map((bp) => (
+                        <div
+                          key={bp.id}
+                          className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-lg bg-[#12151C] border border-white/12 text-[11px]"
+                        >
+                          <button
+                            type="button"
+                            onClick={() => onSettingsChange({ ...settings, ...bp.settings })}
+                            className="text-gray-200 hover:text-[#D4A853] font-semibold cursor-pointer"
+                          >
+                            {bp.name}
+                          </button>
+                          <button
+                            type="button"
+                            onClick={async () => {
+                              await deleteBrandPreset(bp.id);
+                              setBrandPresets(await getAllBrandPresets());
+                            }}
+                            className="text-red-400 hover:text-red-300 cursor-pointer"
+                          >
+                            <Trash2 className="w-3 h-3" />
+                          </button>
+                        </div>
+                      ))}
+                    </div>
+                  )}
+                </div>
+              </div>
+            )}
+
+            {/* TAB 4: FX, ANNOTATIONS, ZOOM, CAPTIONS & ARROWS */}
+            {activeTab === 'effects' && (() => {
+              const selectedMove = game.moves.find((m) => m.ply === selectedEditPly) || game.moves[0];
+              const currentAnn = selectedMove ? settings.moveAnnotations?.[selectedMove.ply] || {} : {};
+              const annotatedCount = Object.keys(settings.moveAnnotations || {}).length;
+              const currentBadgeChoice: MoveClassification | 'auto' | 'none' =
+                currentAnn.badge === undefined ? 'auto' : currentAnn.badge;
+
+              return (
+                <div className="space-y-4">
+                  {/* 1-Click Auto-Director AI */}
+                  <div className="rounded-xl bg-gradient-to-br from-[#D4A853]/12 to-[#12151C] border border-[#D4A853]/35 p-3.5 space-y-2">
+                    <div className="flex items-center justify-between gap-2">
+                      <span className="inline-flex items-center gap-1.5 text-xs font-bold text-[#D4A853]">
+                        <Wand2 className="w-4 h-4" />
+                        <span>{t.studio.autoDirectorTitle}</span>
+                      </span>
+                      {analyzingEngine && (
+                        <span className="text-[11px] font-mono text-emerald-400">{analysisPct}%</span>
+                      )}
+                    </div>
+                    <p className="text-[11px] text-gray-300 leading-relaxed">{t.studio.autoDirectorDesc}</p>
+                    <button
+                      type="button"
+                      disabled={autoDirecting || (game.moves.length === 0 && !(settings.playlist?.length))}
+                      onClick={handleAutoDirect}
+                      className="w-full py-2 px-3 rounded-lg bg-[#D4A853] hover:bg-[#E2BA6A] text-[#0B0D11] text-xs font-bold cursor-pointer disabled:opacity-50"
+                    >
+                      {autoDirecting ? `${t.actions.analyzeFullGame} (${analysisPct}%)` : t.studio.autoDirectorBtn}
+                    </button>
+                  </div>
+
+                  {/* Viral Video Production Suite */}
+                  <div className="rounded-xl bg-[#0B0D11] border border-orange-500/30 p-3.5 space-y-2.5">
+                    <div className="flex items-center gap-2 text-xs font-bold text-orange-300">
+                      <Flame className="w-4 h-4 text-orange-400" />
+                      <span>{t.studio.viralSuiteTitle}</span>
+                    </div>
+
+                    <label className="flex items-center justify-between gap-2 px-2.5 py-2 rounded-lg bg-[#12151C] border border-white/8 text-xs text-gray-200 cursor-pointer">
+                      <span>{t.studio.viralHookToggle}</span>
+                      <input
+                        type="checkbox"
+                        checked={Boolean(settings.viralHookEnabled)}
+                        onChange={(e) =>
+                          onSettingsChange({
+                            ...settings,
+                            viralHookEnabled: e.target.checked,
+                            viralHookDurationSec: settings.viralHookDurationSec ?? 1.8,
+                          })
+                        }
+                        className="accent-[#D4A853]"
+                      />
+                    </label>
+                    {settings.viralHookEnabled && (
+                      <input
+                        type="text"
+                        value={settings.viralHookText || ''}
+                        onChange={(e) =>
+                          onSettingsChange({ ...settings, viralHookText: e.target.value })
+                        }
+                        placeholder={t.studio.viralHookPlaceholder}
+                        dir="ltr"
+                        className="w-full rounded-lg bg-[#12151C] border border-white/12 px-2.5 py-1.5 text-xs text-white focus:border-[#D4A853] focus:outline-none"
+                      />
+                    )}
+
+                    <label className="flex items-center justify-between gap-2 px-2.5 py-2 rounded-lg bg-[#12151C] border border-white/8 text-xs text-gray-200 cursor-pointer">
+                      <span>{t.studio.guessEloToggle}</span>
+                      <input
+                        type="checkbox"
+                        checked={Boolean(settings.guessTheEloMode)}
+                        onChange={(e) =>
+                          onSettingsChange({
+                            ...settings,
+                            guessTheEloMode: e.target.checked,
+                            guessTheEloChoices: settings.guessTheEloChoices || '800 · 1500 · 2400',
+                          })
+                        }
+                        className="accent-[#D4A853]"
+                      />
+                    </label>
+                    {settings.guessTheEloMode && (
+                      <div>
+                        <label className="block text-[10px] text-gray-400 mb-1">
+                          {t.studio.guessEloChoicesLabel}
+                        </label>
+                        <input
+                          type="text"
+                          value={settings.guessTheEloChoices || '800 · 1500 · 2400'}
+                          onChange={(e) =>
+                            onSettingsChange({ ...settings, guessTheEloChoices: e.target.value })
+                          }
+                          dir="ltr"
+                          className="w-full rounded-lg bg-[#12151C] border border-white/12 px-2.5 py-1.5 text-xs font-mono text-white"
+                        />
+                      </div>
+                    )}
+
+                    <div className="space-y-1.5">
+                      {(
+                        [
+                          ['ghostReplayEnabled', settings.ghostReplayEnabled !== false, t.studio.ghostReplayToggle],
+                          ['showHeartbeatMeter', settings.showHeartbeatMeter !== false, t.studio.heartbeatMeterToggle],
+                          ['showAttackHeatmap', Boolean(settings.showAttackHeatmap), t.studio.attackHeatmapToggle],
+                        ] as const
+                      ).map(([field, checked, label]) => (
+                        <label
+                          key={field}
+                          className="flex items-center justify-between gap-2 px-2.5 py-2 rounded-lg bg-[#12151C] border border-white/8 text-xs text-gray-200 cursor-pointer"
+                        >
+                          <span>{label}</span>
+                          <input
+                            type="checkbox"
+                            checked={checked}
+                            onChange={(e) =>
+                              onSettingsChange({ ...settings, [field]: e.target.checked })
+                            }
+                            className="accent-[#D4A853]"
+                          />
+                        </label>
+                      ))}
+                    </div>
+                  </div>
+
+                  {/* Custom Translucent Floating Logo Over Board */}
+                  <div className="rounded-xl bg-[#0B0D11] border border-white/10 p-3.5 space-y-3">
+                    <div className="flex items-center justify-between">
+                      <span className="inline-flex items-center gap-1.5 text-xs font-bold text-white">
+                        <ImageIcon className="w-3.5 h-3.5 text-[#D4A853]" />
+                        <span>{t.studio.logoTitle}</span>
+                      </span>
+                      {settings.logoDataUrl && (
+                        <button
+                          type="button"
+                          onClick={() => onSettingsChange({ ...settings, logoDataUrl: undefined })}
+                          className="text-[11px] text-red-400 hover:underline cursor-pointer"
+                        >
+                          {t.studio.removeLogo}
+                        </button>
+                      )}
+                    </div>
+
+                    <div className="flex items-center gap-3">
+                      {settings.logoDataUrl && (
+                        <img
+                          src={
+                            settings.logoDataUrl.includes('silentmate_logo_1796292746838.jpg')
+                              ? '/src/assets/images/silentmate_logo_transparent.png'
+                              : settings.logoDataUrl
+                          }
+                          alt="Logo"
+                          className="w-11 h-11 rounded-lg object-contain p-1 border border-white/15"
+                        />
+                      )}
+                      <label className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-white/10 hover:bg-white/18 text-white text-xs font-semibold cursor-pointer">
+                        <Upload className="w-3.5 h-3.5" />
+                        <span>{t.studio.uploadLogo}</span>
+                        <input
+                          type="file"
+                          accept="image/png,image/jpeg,image/webp,image/svg+xml"
+                          className="hidden"
+                          onChange={(e) => {
+                            const file = e.target.files?.[0];
+                            if (file) {
+                              handleImageUpload(file, 420, true, (dataUrl) => {
+                                onSettingsChange({
+                                  ...settings,
+                                  logoDataUrl: dataUrl,
+                                  logoMode: settings.logoMode === 'off' ? 'floating' : settings.logoMode || 'floating',
+                                });
+                              });
+                            }
+                          }}
+                        />
+                      </label>
+                      <input
+                        type="text"
+                        value={settings.channelWatermark || ''}
+                        onChange={(e) => onSettingsChange({ ...settings, channelWatermark: e.target.value })}
+                        placeholder={t.studio.watermarkPlaceholder}
+                        className="flex-1 rounded-lg bg-[#12151C] border border-white/12 px-2.5 py-1.5 text-xs text-white focus:border-[#D4A853] focus:outline-none"
+                      />
+                    </div>
+
+                    <div className="grid grid-cols-2 gap-2">
+                      <div>
+                        <label className="block text-[10px] text-gray-400 mb-1">{t.studio.logoModeLabel}</label>
+                        <select
+                          value={settings.logoMode || 'floating'}
+                          onChange={(e) =>
+                            onSettingsChange({
+                              ...settings,
+                              logoMode: e.target.value as VideoSettings['logoMode'],
+                            })
+                          }
+                          className="w-full rounded-lg bg-[#12151C] border border-white/12 px-2 py-1.5 text-xs text-white"
+                        >
+                          <option value="floating">{t.studio.logoFloating}</option>
+                          <option value="top_right">{t.studio.logoTopRight}</option>
+                          <option value="top_left">{t.studio.logoTopLeft}</option>
+                          <option value="bottom_right">{t.studio.logoBottomRight}</option>
+                          <option value="off">{t.studio.logoOff}</option>
+                        </select>
+                      </div>
+                      <div>
+                        <div className="flex justify-between text-[10px] text-gray-400 mb-1">
+                          <span>{t.studio.logoOpacity}</span>
+                          <span className="font-mono text-[#D4A853]">
+                            {Math.round((settings.logoOpacity ?? 0.52) * 100)}%
+                          </span>
+                        </div>
+                        <input
+                          type="range"
+                          min={0.1}
+                          max={1}
+                          step={0.05}
+                          value={settings.logoOpacity ?? 0.52}
+                          onChange={(e) =>
+                            onSettingsChange({ ...settings, logoOpacity: Number(e.target.value) })
+                          }
+                          className="w-full accent-[#D4A853]"
+                        />
+                      </div>
+                    </div>
+
+                    <div className="grid grid-cols-2 gap-2">
+                      <div>
+                        <div className="flex justify-between text-[10px] text-gray-400 mb-1">
+                          <span>{t.studio.logoSize}</span>
+                          <span className="font-mono text-[#D4A853]">{settings.logoSize ?? 80}px</span>
+                        </div>
+                        <input
+                          type="range"
+                          min={36}
+                          max={180}
+                          step={4}
+                          value={settings.logoSize ?? 80}
+                          onChange={(e) => onSettingsChange({ ...settings, logoSize: Number(e.target.value) })}
+                          className="w-full accent-[#D4A853]"
+                        />
+                      </div>
+                      {(settings.logoMode || 'floating') === 'floating' && (
+                        <div>
+                          <div className="flex justify-between text-[10px] text-gray-400 mb-1">
+                            <span>{t.studio.logoDriftSpeed}</span>
+                            <span className="font-mono text-[#D4A853]">
+                              {(settings.logoDriftSpeed ?? 0.9).toFixed(1)}x
+                            </span>
+                          </div>
+                          <input
+                            type="range"
+                            min={0.2}
+                            max={2.4}
+                            step={0.1}
+                            value={settings.logoDriftSpeed ?? 0.9}
+                            onChange={(e) =>
+                              onSettingsChange({ ...settings, logoDriftSpeed: Number(e.target.value) })
+                            }
+                            className="w-full accent-[#D4A853]"
+                          />
+                        </div>
+                      )}
+                    </div>
+                  </div>
+
+                  {/* Shorts Clipper & Puzzle Hook Mode */}
+                  <div className="rounded-xl bg-[#0B0D11] border border-white/10 p-3.5 space-y-3">
+                    <div className="flex items-center justify-between gap-2">
+                      <span className="inline-flex items-center gap-1.5 text-xs font-bold text-white">
+                        <Scissors className="w-3.5 h-3.5 text-[#D4A853]" />
+                        <span>{t.studio.shortsClipTitle}</span>
+                      </span>
+                      <div className="flex items-center gap-1.5">
+                        <button
+                          type="button"
+                          onClick={() => {
+                            const clip = suggestBestClipRange(game, 18);
+                            onSettingsChange({
+                              ...settings,
+                              clipStartPly: clip.startPly,
+                              clipEndPly: clip.endPly,
+                              puzzlePly: clip.peakPly,
+                            });
+                            setCurrentTime(0);
+                          }}
+                          className="px-2 py-1 rounded bg-[#D4A853]/20 text-[#D4A853] hover:bg-[#D4A853]/30 text-[10px] font-bold cursor-pointer"
+                        >
+                          {t.studio.autoClipBest}
+                        </button>
+                        {(settings.clipStartPly || settings.clipEndPly) && (
+                          <button
+                            type="button"
+                            onClick={() => {
+                              onSettingsChange({
+                                ...settings,
+                                clipStartPly: undefined,
+                                clipEndPly: undefined,
+                              });
+                              setCurrentTime(0);
+                            }}
+                            className="px-2 py-1 rounded bg-white/8 text-gray-300 text-[10px] font-semibold cursor-pointer"
+                          >
+                            {t.studio.fullGameClip}
+                          </button>
+                        )}
+                      </div>
+                    </div>
+
+                    {game.moves.length > 0 && (
+                      <div className="grid grid-cols-2 gap-2">
+                        <div>
+                          <label className="block text-[10px] text-gray-400 mb-1">
+                            {t.studio.clipStart} ({settings.clipStartPly ?? 1})
+                          </label>
+                          <input
+                            type="number"
+                            min={1}
+                            max={game.moves.length}
+                            value={settings.clipStartPly ?? 1}
+                            onChange={(e) =>
+                              onSettingsChange({
+                                ...settings,
+                                clipStartPly: Math.max(1, Math.min(game.moves.length, Number(e.target.value) || 1)),
+                              })
+                            }
+                            className="w-full rounded bg-[#12151C] border border-white/12 px-2 py-1 text-xs font-mono text-white"
+                          />
+                        </div>
+                        <div>
+                          <label className="block text-[10px] text-gray-400 mb-1">
+                            {t.studio.clipEnd} ({settings.clipEndPly ?? game.moves.length})
+                          </label>
+                          <input
+                            type="number"
+                            min={1}
+                            max={game.moves.length}
+                            value={settings.clipEndPly ?? game.moves.length}
+                            onChange={(e) =>
+                              onSettingsChange({
+                                ...settings,
+                                clipEndPly: Math.max(
+                                  settings.clipStartPly ?? 1,
+                                  Math.min(game.moves.length, Number(e.target.value) || game.moves.length)
+                                ),
+                              })
+                            }
+                            className="w-full rounded bg-[#12151C] border border-white/12 px-2 py-1 text-xs font-mono text-white"
+                          />
+                        </div>
+                      </div>
+                    )}
+
+                    <label className="flex items-center justify-between px-2.5 py-2 rounded-lg bg-[#12151C] border border-white/8 text-xs text-gray-200 cursor-pointer">
+                      <span>{t.studio.puzzleMode}</span>
+                      <input
+                        type="checkbox"
+                        checked={Boolean(settings.puzzleMode)}
+                        onChange={(e) =>
+                          onSettingsChange({
+                            ...settings,
+                            puzzleMode: e.target.checked,
+                            puzzlePly:
+                              settings.puzzlePly ||
+                              selectedEditPly ||
+                              game.moves[game.moves.length - 1]?.ply,
+                          })
+                        }
+                        className="accent-[#D4A853]"
+                      />
+                    </label>
+
+                    {settings.puzzleMode && game.moves.length > 0 && (
+                      <div className="space-y-2 pt-1">
+                        <div className="grid grid-cols-2 gap-2">
+                          <div>
+                            <label className="block text-[10px] text-gray-400 mb-1">{t.studio.puzzlePly}</label>
+                            <select
+                              value={settings.puzzlePly ?? game.moves[game.moves.length - 1]?.ply}
+                              onChange={(e) =>
+                                onSettingsChange({ ...settings, puzzlePly: Number(e.target.value) })
+                              }
+                              className="w-full rounded bg-[#12151C] border border-white/12 px-2 py-1 text-xs font-mono text-white"
+                            >
+                              {game.moves.map((m) => (
+                                <option key={m.ply} value={m.ply}>
+                                  {m.moveNumber}
+                                  {m.color === 'w' ? '.' : '...'} {m.san}
+                                </option>
+                              ))}
+                            </select>
+                          </div>
+                          <div>
+                            <label className="block text-[10px] text-gray-400 mb-1">
+                              {t.studio.puzzleCountdown}: {settings.puzzleCountdownSec ?? 3}s
+                            </label>
+                            <input
+                              type="range"
+                              min={2}
+                              max={6}
+                              step={1}
+                              value={settings.puzzleCountdownSec ?? 3}
+                              onChange={(e) =>
+                                onSettingsChange({ ...settings, puzzleCountdownSec: Number(e.target.value) })
+                              }
+                              className="w-full accent-[#D4A853]"
+                            />
+                          </div>
+                        </div>
+                        <input
+                          type="text"
+                          value={settings.puzzlePrompt || ''}
+                          onChange={(e) =>
+                            onSettingsChange({ ...settings, puzzlePrompt: e.target.value })
+                          }
+                          placeholder={
+                            lang === 'ar'
+                              ? 'هل يمكنك إيجاد النقلة القاضية هنا؟'
+                              : 'Can you find the winning move?'
+                          }
+                          className="w-full rounded-lg bg-[#12151C] border border-white/12 px-3 py-1.5 text-xs text-white"
+                        />
+                      </div>
+                    )}
+                  </div>
+
+                  {/* Global FX & Dedicated Panel Placement */}
+                  <div className="space-y-3 rounded-xl bg-[#0B0D11] border border-white/8 p-3.5">
+                    <div className="flex items-center gap-2 text-xs font-bold text-[#D4A853]">
+                      <Sparkles className="w-3.5 h-3.5" />
+                      <span>{t.studio.effectsTitle}</span>
+                    </div>
+
+                    <div>
+                      <label className="block text-[11px] font-semibold text-gray-300 mb-1">
+                        {t.studio.captionPlacementLabel}
+                      </label>
+                      <div className="grid grid-cols-2 gap-1.5">
+                        {(
+                          [
+                            ['panel', t.studio.captionPlacementPanel],
+                            ['overlay', t.studio.captionPlacementOverlay],
+                          ] as const
+                        ).map(([modeId, lbl]) => (
+                          <button
+                            key={modeId}
+                            type="button"
+                            onClick={() => onSettingsChange({ ...settings, captionPlacement: modeId })}
+                            className={`py-1.5 px-2 rounded-lg text-[11px] font-semibold cursor-pointer ${
+                              (settings.captionPlacement || 'panel') === modeId
+                                ? 'bg-[#D4A853] text-[#0B0D11]'
+                                : 'bg-[#12151C] border border-white/10 text-gray-300'
+                            }`}
+                          >
+                            {lbl}
+                          </button>
+                        ))}
+                      </div>
+                    </div>
+
+                    <div className="space-y-1.5">
+                      {(
+                        [
+                          ['showBoardBadges', settings.showBoardBadges !== false, t.studio.showBoardBadges],
+                          ['autoEngineArrows', settings.autoEngineArrows !== false, t.studio.autoEngineArrows],
+                          ['autoCameraZoom', Boolean(settings.autoCameraZoom), t.studio.autoCameraZoom],
+                          ['autoImpactFx', settings.autoImpactFx !== false, t.studio.autoImpactFx],
+                          ['showOutroSummary', settings.showOutroSummary !== false, t.studio.showOutroSummary],
+                        ] as const
+                      ).map(([key, checked, label]) => (
+                        <label
+                          key={key}
+                          className="flex items-center justify-between gap-2 px-2.5 py-2 rounded-lg bg-[#12151C] border border-white/6 text-xs text-gray-200 cursor-pointer"
+                        >
+                          <span>{label}</span>
+                          <input
+                            type="checkbox"
+                            checked={checked}
+                            onChange={(e) => onSettingsChange({ ...settings, [key]: e.target.checked })}
+                            className="accent-[#D4A853]"
+                          />
+                        </label>
+                      ))}
+                    </div>
+
+                    {!game.moves.some((m) => Boolean(m.classification)) && game.moves.length > 0 && (
+                      <button
+                        type="button"
+                        onClick={handleAnalyzeForVideo}
+                        className="w-full py-2 px-3 rounded-lg bg-emerald-500/15 hover:bg-emerald-500/25 border border-emerald-500/30 text-emerald-300 text-xs font-semibold cursor-pointer"
+                      >
+                        {analyzingEngine
+                          ? `${t.actions.stopAnalysis} (${analysisPct}%)`
+                          : t.studio.runEngineForVideo}
+                      </button>
+                    )}
+                  </div>
+
+                  {/* Per-Move Director */}
+                  {selectedMove && (
+                    <div className="space-y-3.5 rounded-xl bg-[#0B0D11] border border-white/10 p-3.5">
+                      <div className="flex items-center justify-between gap-2">
+                        <span className="text-xs font-bold text-white">{t.studio.moveEditorTitle}</span>
+                        <span className="text-[11px] font-mono text-gray-400">
+                          {annotatedCount} {lang === 'ar' ? 'نقلات مخصصة' : 'custom'}
+                        </span>
+                      </div>
+
+                      {/* Move Selector */}
+                      <div className="flex items-center gap-2">
+                        <button
+                          type="button"
+                          onClick={() =>
+                            selectedMove.ply > 1 && jumpPreviewToPly(selectedMove.ply - 1, true)
+                          }
+                          disabled={selectedMove.ply <= 1}
+                          className="p-2 rounded-lg bg-white/8 hover:bg-white/14 disabled:opacity-35 text-white cursor-pointer"
+                        >
+                          <SkipBack className="w-3.5 h-3.5" />
+                        </button>
+                        <select
+                          value={selectedMove.ply}
+                          onChange={(e) => jumpPreviewToPly(Number(e.target.value), true)}
+                          aria-label={t.studio.selectMoveToEdit}
+                          className="flex-1 rounded-lg bg-[#12151C] border border-white/15 px-3 py-2 text-xs font-mono text-white focus:border-[#D4A853]"
+                        >
+                          {game.moves.map((m) => {
+                            const hasCustom = Boolean(settings.moveAnnotations?.[m.ply]);
+                            return (
+                              <option key={m.ply} value={m.ply}>
+                                {m.moveNumber}
+                                {m.color === 'w' ? '.' : '...'} {m.san}
+                                {hasCustom ? ' ★' : ''}
+                              </option>
+                            );
+                          })}
+                        </select>
+                        <button
+                          type="button"
+                          onClick={() =>
+                            selectedMove.ply < game.moves.length &&
+                            jumpPreviewToPly(selectedMove.ply + 1, true)
+                          }
+                          disabled={selectedMove.ply >= game.moves.length}
+                          className="p-2 rounded-lg bg-white/8 hover:bg-white/14 disabled:opacity-35 text-white cursor-pointer"
+                        >
+                          <SkipForward className="w-3.5 h-3.5" />
+                        </button>
+                      </div>
+
+                      {/* Quick On-Board Badge Stamps (!! / ! / ?? / ? / ★) */}
+                      <div className="space-y-1.5">
+                        <label className="block text-[11px] font-semibold text-gray-400">
+                          {t.studio.manualBadge}
+                        </label>
+                        <div className="grid grid-cols-6 gap-1.5">
+                          {BADGE_CHOICES.map((choice) => {
+                            const active = currentBadgeChoice === choice.value;
+                            const labelText =
+                              choice.value === 'auto'
+                                ? t.studio.badgeAuto
+                                : choice.value === 'none'
+                                ? t.studio.badgeNone
+                                : choice.label;
+                            return (
+                              <button
+                                key={choice.value}
+                                type="button"
+                                onClick={() => {
+                                  updateMoveAnnotation(selectedMove.ply, {
+                                    badge: choice.value === 'auto' ? undefined : choice.value,
+                                  });
+                                  jumpPreviewToPly(selectedMove.ply);
+                                }}
+                                className={`py-1.5 rounded-lg border text-xs font-mono font-bold cursor-pointer transition-colors ${
+                                  active
+                                    ? 'bg-white/15 border-[#D4A853] text-white'
+                                    : 'bg-[#12151C] border-white/8 hover:border-white/25'
+                                }`}
+                                style={{
+                                  color:
+                                    choice.value === 'auto' || choice.value === 'none'
+                                      ? active
+                                        ? '#FFFFFF'
+                                        : '#9CA3AF'
+                                      : choice.color,
+                                }}
+                              >
+                                {labelText}
+                              </button>
+                            );
+                          })}
+                        </div>
+                      </div>
+
+                      {/* Custom Caption & Voice Clip */}
+                      <div className="space-y-2 pt-1 border-t border-white/8">
+                        <div className="flex flex-wrap items-center justify-between gap-2">
+                          <label className="block text-[11px] font-semibold text-gray-400">
+                            {t.studio.customCaption}
+                          </label>
+                          <div className="flex items-center gap-2">
+                            <button
+                              type="button"
+                              onClick={() => toggleRecordVoiceForPly(selectedMove.ply)}
+                              className={`inline-flex items-center gap-1 px-2 py-0.5 rounded text-[10px] font-semibold cursor-pointer ${
+                                recordingPly === selectedMove.ply
+                                  ? 'bg-red-500/25 text-red-300 border border-red-400/40 animate-pulse'
+                                  : 'bg-white/8 hover:bg-white/15 text-gray-200'
+                              }`}
+                            >
+                              <Mic className="w-3 h-3" />
+                              <span>
+                                {recordingPly === selectedMove.ply
+                                  ? lang === 'ar'
+                                    ? 'إيقاف التسجيل'
+                                    : 'Stop Rec'
+                                  : lang === 'ar'
+                                  ? 'سجل صوتك'
+                                  : 'Record Voice'}
+                              </span>
+                            </button>
+                            {settings.voiceoverClips?.[selectedMove.ply] && (
+                              <button
+                                type="button"
+                                onClick={() => playVoiceoverClipBase64(settings.voiceoverClips![selectedMove.ply])}
+                                className="inline-flex items-center gap-1 text-[10px] text-indigo-300 hover:underline cursor-pointer"
+                              >
+                                <Volume2 className="w-3 h-3" />
+                                <span>{lang === 'ar' ? 'سماع التعليق' : 'Hear Clip'}</span>
+                              </button>
+                            )}
+                          </div>
+                        </div>
+                        <input
+                          type="text"
+                          value={currentAnn.caption || ''}
+                          onChange={(e) => {
+                            updateMoveAnnotation(selectedMove.ply, { caption: e.target.value });
+                            jumpPreviewToPly(selectedMove.ply);
+                          }}
+                          placeholder={t.studio.captionPlaceholder}
+                          className="w-full rounded-lg bg-[#12151C] border border-white/12 px-3 py-2 text-xs text-white focus:border-[#D4A853] focus:outline-none"
+                        />
+
+                        <div className="grid grid-cols-2 gap-2">
+                          <div>
+                            <label className="block text-[10px] text-gray-400 mb-1">
+                              {t.studio.captionPosition}
+                            </label>
+                            <div className="grid grid-cols-2 gap-1">
+                              {(['bottom', 'top'] as const).map((pos) => (
+                                <button
+                                  key={pos}
+                                  type="button"
+                                  onClick={() => {
+                                    updateMoveAnnotation(selectedMove.ply, { captionPosition: pos });
+                                    jumpPreviewToPly(selectedMove.ply);
+                                  }}
+                                  className={`py-1 rounded text-[11px] font-semibold cursor-pointer ${
+                                    (currentAnn.captionPosition || 'bottom') === pos
+                                      ? 'bg-[#D4A853] text-[#0B0D11]'
+                                      : 'bg-[#12151C] text-gray-300 border border-white/8'
+                                  }`}
+                                >
+                                  {pos === 'top'
+                                    ? lang === 'ar'
+                                      ? 'أعلى'
+                                      : 'Top'
+                                    : lang === 'ar'
+                                    ? 'أسفل'
+                                    : 'Bottom'}
+                                </button>
+                              ))}
+                            </div>
+                          </div>
+
+                          <div>
+                            <label className="block text-[10px] text-gray-400 mb-1">
+                              {t.studio.captionStyle}
+                            </label>
+                            <div className="grid grid-cols-3 gap-1">
+                              {(['dark', 'gold', 'crimson'] as const).map((st) => (
+                                <button
+                                  key={st}
+                                  type="button"
+                                  onClick={() => {
+                                    onSettingsChange({ ...settings, captionBgStyle: st });
+                                    jumpPreviewToPly(selectedMove.ply);
+                                  }}
+                                  className={`py-1 rounded text-[11px] font-semibold cursor-pointer ${
+                                    (settings.captionBgStyle || 'dark') === st
+                                      ? 'bg-[#D4A853] text-[#0B0D11]'
+                                      : 'bg-[#12151C] text-gray-300 border border-white/8'
+                                  }`}
+                                >
+                                  {st === 'dark'
+                                    ? lang === 'ar'
+                                      ? 'داكن'
+                                      : 'Dark'
+                                    : st === 'gold'
+                                    ? lang === 'ar'
+                                      ? 'ذهبي'
+                                      : 'Gold'
+                                    : lang === 'ar'
+                                    ? 'أحمر'
+                                    : 'Red'}
+                                </button>
+                              ))}
+                            </div>
+                          </div>
+                        </div>
+                      </div>
+
+                      {/* Zoom, Pause, Spotlight & Impact */}
+                      <div className="space-y-2.5 pt-2 border-t border-white/8">
+                        <div className="grid grid-cols-2 gap-3">
+                          <div>
+                            <div className="flex justify-between text-[11px] text-gray-300 mb-1">
+                              <span>{t.studio.cameraZoom}</span>
+                              <span className="font-mono text-[#D4A853]">
+                                {(currentAnn.zoomScale ?? 1).toFixed(2)}x
+                              </span>
+                            </div>
+                            <input
+                              type="range"
+                              min={1}
+                              max={1.8}
+                              step={0.05}
+                              value={currentAnn.zoomScale ?? 1}
+                              onChange={(e) => {
+                                updateMoveAnnotation(selectedMove.ply, {
+                                  zoomScale: Number(e.target.value),
+                                });
+                                jumpPreviewToPly(selectedMove.ply);
+                              }}
+                              className="w-full accent-[#D4A853]"
+                            />
+                          </div>
+
+                          <div>
+                            <div className="flex justify-between text-[11px] text-gray-300 mb-1">
+                              <span>{t.studio.dramaticPause}</span>
+                              <span className="font-mono text-[#D4A853]">
+                                {(currentAnn.pauseSec ?? 0).toFixed(1)}s
+                              </span>
+                            </div>
+                            <input
+                              type="range"
+                              min={0}
+                              max={2.5}
+                              step={0.1}
+                              value={currentAnn.pauseSec ?? 0}
+                              onChange={(e) => {
+                                updateMoveAnnotation(selectedMove.ply, {
+                                  pauseSec: Number(e.target.value),
+                                });
+                                jumpPreviewToPly(selectedMove.ply);
+                              }}
+                              className="w-full accent-[#D4A853]"
+                            />
+                          </div>
+                        </div>
+
+                        <div className="grid grid-cols-2 gap-2">
+                          <label className="flex items-center justify-between px-2.5 py-1.5 rounded-lg bg-[#12151C] border border-white/8 text-[11px] text-gray-200 cursor-pointer">
+                            <span>{t.studio.spotlightFocus}</span>
+                            <input
+                              type="checkbox"
+                              checked={Boolean(currentAnn.spotlight)}
+                              onChange={(e) => {
+                                updateMoveAnnotation(selectedMove.ply, { spotlight: e.target.checked });
+                                jumpPreviewToPly(selectedMove.ply);
+                              }}
+                              className="accent-[#D4A853]"
+                            />
+                          </label>
+                          <label className="flex items-center justify-between px-2.5 py-1.5 rounded-lg bg-[#12151C] border border-white/8 text-[11px] text-gray-200 cursor-pointer">
+                            <span>{t.studio.impactShake}</span>
+                            <input
+                              type="checkbox"
+                              checked={Boolean(currentAnn.impactFx)}
+                              onChange={(e) => {
+                                updateMoveAnnotation(selectedMove.ply, { impactFx: e.target.checked });
+                                jumpPreviewToPly(selectedMove.ply);
+                              }}
+                              className="accent-[#D4A853]"
+                            />
+                          </label>
+                        </div>
+                      </div>
+
+                      {/* Custom Arrows on Video Board */}
+                      <div className="space-y-2 pt-2 border-t border-white/8">
+                        <label className="block text-[11px] font-semibold text-gray-400">
+                          {t.studio.addArrow}
+                        </label>
+                        <div className="flex flex-wrap items-center gap-1.5" dir="ltr">
+                          <select
+                            value={newArrowFrom}
+                            onChange={(e) => setNewArrowFrom(e.target.value)}
+                            className="rounded bg-[#12151C] border border-white/12 px-2 py-1 text-xs font-mono text-white"
+                          >
+                            {ALL_SQUARES.map((sq) => (
+                              <option key={sq} value={sq}>
+                                {sq}
+                              </option>
+                            ))}
+                          </select>
+                          <ArrowRight className="w-3.5 h-3.5 text-gray-400" />
+                          <select
+                            value={newArrowTo}
+                            onChange={(e) => setNewArrowTo(e.target.value)}
+                            className="rounded bg-[#12151C] border border-white/12 px-2 py-1 text-xs font-mono text-white"
+                          >
+                            {ALL_SQUARES.map((sq) => (
+                              <option key={sq} value={sq}>
+                                {sq}
+                              </option>
+                            ))}
+                          </select>
+                          <select
+                            value={newArrowColor}
+                            onChange={(e) => setNewArrowColor(e.target.value as ArrowColor)}
+                            className="rounded bg-[#12151C] border border-white/12 px-2 py-1 text-xs text-white"
+                          >
+                            <option value="green">Green</option>
+                            <option value="red">Red</option>
+                            <option value="cyan">Cyan</option>
+                            <option value="yellow">Yellow</option>
+                            <option value="blue">Blue</option>
+                            <option value="orange">Orange</option>
+                          </select>
+                          <input
+                            type="text"
+                            maxLength={2}
+                            value={newArrowLabel}
+                            onChange={(e) => setNewArrowLabel(e.target.value)}
+                            placeholder="#"
+                            className="w-10 rounded bg-[#12151C] border border-white/12 px-1.5 py-1 text-xs font-mono text-center text-white"
+                          />
+                          <button
+                            type="button"
+                            onClick={() => {
+                              const nextArrows = [
+                                ...(currentAnn.arrows || []),
+                                {
+                                  from: newArrowFrom,
+                                  to: newArrowTo,
+                                  color: newArrowColor,
+                                  label: newArrowLabel.trim() || undefined,
+                                },
+                              ];
+                              updateMoveAnnotation(selectedMove.ply, { arrows: nextArrows });
+                              jumpPreviewToPly(selectedMove.ply);
+                            }}
+                            className="inline-flex items-center gap-1 px-2.5 py-1 rounded bg-[#D4A853] hover:bg-[#E2BA6A] text-[#0B0D11] text-xs font-bold cursor-pointer"
+                          >
+                            <Plus className="w-3.5 h-3.5" />
+                          </button>
+                        </div>
+
+                        {currentAnn.arrows && currentAnn.arrows.length > 0 && (
+                          <div className="flex flex-wrap gap-1.5" dir="ltr">
+                            {currentAnn.arrows.map((arr, idx) => (
+                              <span
+                                key={`${arr.from}-${arr.to}-${idx}`}
+                                className="inline-flex items-center gap-1.5 px-2 py-0.5 rounded bg-[#12151C] border border-white/12 text-[11px] font-mono text-gray-200"
+                              >
+                                {arr.from}→{arr.to} ({arr.color})
+                                <button
+                                  type="button"
+                                  onClick={() => {
+                                    const filtered = (currentAnn.arrows || []).filter((_, i) => i !== idx);
+                                    updateMoveAnnotation(selectedMove.ply, { arrows: filtered });
+                                  }}
+                                  className="text-red-400 hover:text-red-300 cursor-pointer"
+                                >
+                                  <Trash2 className="w-3 h-3" />
+                                </button>
+                              </span>
+                            ))}
+                          </div>
+                        )}
+                      </div>
+
+                      {/* Square Highlights */}
+                      <div className="space-y-2 pt-2 border-t border-white/8">
+                        <label className="block text-[11px] font-semibold text-gray-400">
+                          {t.studio.addHighlight}
+                        </label>
+                        <div className="flex items-center gap-1.5" dir="ltr">
+                          <select
+                            value={newHighlightSq}
+                            onChange={(e) => setNewHighlightSq(e.target.value)}
+                            className="rounded bg-[#12151C] border border-white/12 px-2 py-1 text-xs font-mono text-white"
+                          >
+                            {ALL_SQUARES.map((sq) => (
+                              <option key={sq} value={sq}>
+                                {sq}
+                              </option>
+                            ))}
+                          </select>
+                          <select
+                            value={newHighlightColor}
+                            onChange={(e) =>
+                              setNewHighlightColor(e.target.value as VideoSquareHighlight['color'])
+                            }
+                            className="rounded bg-[#12151C] border border-white/12 px-2 py-1 text-xs text-white"
+                          >
+                            <option value="gold">Gold</option>
+                            <option value="red">Red</option>
+                            <option value="green">Green</option>
+                            <option value="cyan">Cyan</option>
+                            <option value="blue">Blue</option>
+                          </select>
+                          <button
+                            type="button"
+                            onClick={() => {
+                              const nextHl = [
+                                ...(currentAnn.highlights || []),
+                                { square: newHighlightSq, color: newHighlightColor },
+                              ];
+                              updateMoveAnnotation(selectedMove.ply, { highlights: nextHl });
+                              jumpPreviewToPly(selectedMove.ply);
+                            }}
+                            className="inline-flex items-center gap-1 px-2.5 py-1 rounded bg-white/12 hover:bg-white/20 text-white text-xs font-semibold cursor-pointer"
+                          >
+                            <Plus className="w-3.5 h-3.5" />
+                          </button>
+
+                          {settings.moveAnnotations?.[selectedMove.ply] && (
+                            <button
+                              type="button"
+                              onClick={() => clearMoveAnnotation(selectedMove.ply)}
+                              className="ml-auto inline-flex items-center gap-1 px-2 py-1 rounded bg-red-500/15 hover:bg-red-500/25 text-red-300 text-[11px] font-semibold cursor-pointer"
+                            >
+                              <Trash2 className="w-3 h-3" />
+                              <span>{t.studio.clearMoveFx}</span>
+                            </button>
+                          )}
+                        </div>
+
+                        {currentAnn.highlights && currentAnn.highlights.length > 0 && (
+                          <div className="flex flex-wrap gap-1.5" dir="ltr">
+                            {currentAnn.highlights.map((hl, idx) => (
+                              <span
+                                key={`${hl.square}-${idx}`}
+                                className="inline-flex items-center gap-1.5 px-2 py-0.5 rounded bg-[#12151C] border border-white/12 text-[11px] font-mono text-gray-200"
+                              >
+                                {hl.square} ({hl.color})
+                                <button
+                                  type="button"
+                                  onClick={() => {
+                                    const filtered = (currentAnn.highlights || []).filter(
+                                      (_, i) => i !== idx
+                                    );
+                                    updateMoveAnnotation(selectedMove.ply, { highlights: filtered });
+                                  }}
+                                  className="text-red-400 hover:text-red-300 cursor-pointer"
+                                >
+                                  <Trash2 className="w-3 h-3" />
+                                </button>
+                              </span>
+                            ))}
+                          </div>
+                        )}
+                      </div>
+                    </div>
+                  )}
+                </div>
+              );
+            })()}
+
+            {/* TAB 5: AUDIO, PACING & EXPORT FORMAT */}
+            {activeTab === 'audio' && (
+              <div className="space-y-4">
+                {/* Optional Background Music Card */}
+                <div className="rounded-xl bg-[#0B0D11] border border-white/10 p-3.5 space-y-3">
+                  <div className="flex items-center justify-between gap-2">
+                    <div className="flex items-center gap-2 min-w-0">
+                      {effectiveMusicOn ? (
+                        <Music className="w-4 h-4 text-[#D4A853] shrink-0" />
+                      ) : (
+                        <VolumeX className="w-4 h-4 text-gray-500 shrink-0" />
+                      )}
+                      <span className="text-xs font-bold text-white truncate">
+                        {t.studio.musicOptionalTitle}
+                      </span>
+                    </div>
+                    <button
+                      type="button"
+                      onClick={() => {
+                        const turningOn = !effectiveMusicOn;
+                        onSettingsChange({
+                          ...settings,
+                          musicEnabled: turningOn,
+                          musicTrack:
+                            turningOn && settings.musicTrack === 'none'
+                              ? 'cinematic_tension'
+                              : settings.musicTrack,
+                        });
+                      }}
+                      className={`px-2.5 py-1 rounded-lg border text-[11px] font-bold cursor-pointer transition-colors shrink-0 ${
+                        effectiveMusicOn
+                          ? 'bg-[#D4A853]/18 border-[#D4A853]/50 text-[#F6D38B]'
+                          : 'bg-[#12151C] border-white/12 text-gray-400'
+                      }`}
+                    >
+                      {effectiveMusicOn ? t.studio.musicToggleOn : t.studio.musicToggleOff}
+                    </button>
+                  </div>
+
+                  {effectiveMusicOn && (
+                    <div className="space-y-2.5">
+                      <div>
+                        <label className="block text-[11px] font-medium text-gray-400 mb-1">
+                          {t.studio.musicTrack}
+                        </label>
+                        <select
+                          value={settings.musicTrack}
+                          onChange={(e) => {
+                            const val = e.target.value as VideoSettings['musicTrack'];
+                            onSettingsChange({
+                              ...settings,
+                              musicEnabled: val !== 'none',
+                              musicTrack: val,
+                              customMusicDataUrl: undefined,
+                              customMusicName: undefined,
+                            });
+                          }}
+                          className="w-full rounded-lg bg-[#12151C] border border-white/12 px-3 py-2 text-xs text-white"
+                        >
+                          {MUSIC_TRACKS.filter((m) => m.id !== 'none').map((m) => (
+                            <option key={m.id} value={m.id}>
+                              {lang === 'ar' ? `${m.nameAr} (${m.moodAr})` : `${m.nameEn} — ${m.moodEn}`}
+                            </option>
+                          ))}
+                        </select>
+                      </div>
+
+                      {/* Custom MP3 / Audio Upload */}
+                      <div className="flex flex-wrap items-center gap-2">
+                        <label className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-[#12151C] hover:bg-white/10 border border-white/12 text-[11px] font-semibold text-gray-200 cursor-pointer">
+                          <Upload className="w-3.5 h-3.5 text-[#D4A853]" />
+                          <span>{t.studio.musicUploadCustom}</span>
+                          <input
+                            type="file"
+                            accept="audio/*"
+                            className="hidden"
+                            onChange={(e) => {
+                              const file = e.target.files?.[0];
+                              if (file) handleCustomMusicUpload(file);
+                              e.target.value = '';
+                            }}
+                          />
+                        </label>
+
+                        {settings.customMusicDataUrl && (
+                          <div className="flex items-center gap-1.5 px-2.5 py-1 rounded-lg bg-[#D4A853]/12 border border-[#D4A853]/35 text-[11px] text-[#F6D38B] max-w-full">
+                            <span className="truncate max-w-[150px]">
+                              {settings.customMusicName || 'Custom Audio'}
+                            </span>
+                            <button
+                              type="button"
+                              onClick={() =>
+                                onSettingsChange({
+                                  ...settings,
+                                  customMusicDataUrl: undefined,
+                                  customMusicName: undefined,
+                                })
+                              }
+                              title={t.studio.musicRemoveCustom}
+                              className="text-red-300 hover:text-red-200 cursor-pointer shrink-0"
+                            >
+                              <Trash2 className="w-3 h-3" />
+                            </button>
+                          </div>
+                        )}
+                      </div>
+
+                      <div>
+                        <div className="flex justify-between text-xs text-gray-300 mb-1">
+                          <span className="flex items-center gap-1">
+                            <Volume2 className="w-3.5 h-3.5" />
+                            {t.studio.musicVolume}
+                          </span>
+                          <span className="font-mono tabular-nums">{Math.round(settings.musicVolume * 100)}%</span>
+                        </div>
+                        <input
+                          type="range"
+                          min={0}
+                          max={1}
+                          step={0.05}
+                          value={settings.musicVolume}
+                          onChange={(e) => onSettingsChange({ ...settings, musicVolume: Number(e.target.value) })}
+                          className="w-full accent-[#D4A853]"
+                        />
+                      </div>
+                    </div>
+                  )}
+                </div>
+
+                {/* Sound Effects & Quick Audio Test */}
+                <div className="space-y-2">
+                  <div>
+                    <div className="flex justify-between text-xs text-gray-300 mb-1">
+                      <span>{t.studio.sfxVolume}</span>
+                      <span className="font-mono tabular-nums">{Math.round(settings.sfxVolume * 100)}%</span>
+                    </div>
+                    <input
+                      type="range"
+                      min={0}
+                      max={1}
+                      step={0.05}
+                      value={settings.sfxVolume}
+                      onChange={(e) => onSettingsChange({ ...settings, sfxVolume: Number(e.target.value) })}
+                      className="w-full accent-[#D4A853]"
+                    />
+                  </div>
+
+                  <div className="flex items-center gap-2">
+                    <label className="flex-1 flex items-center justify-between p-2.5 rounded-lg bg-[#0B0D11] border border-white/8 text-xs text-gray-200 cursor-pointer">
+                      <span>{t.studio.soundEffects}</span>
+                      <input
+                        type="checkbox"
+                        checked={settings.soundEffects}
+                        onChange={(e) => onSettingsChange({ ...settings, soundEffects: e.target.checked })}
+                        className="accent-[#D4A853]"
+                      />
+                    </label>
+                    <button
+                      type="button"
+                      onClick={() =>
+                        playLiveAudioTest(
+                          settings.musicTrack,
+                          settings.musicVolume,
+                          settings.sfxVolume,
+                          settings.soundEffects,
+                          effectiveMusicOn,
+                          settings.customMusicDataUrl
+                        )
+                      }
+                      className="inline-flex items-center gap-1.5 px-3 py-2.5 rounded-lg bg-[#D4A853]/15 hover:bg-[#D4A853]/25 border border-[#D4A853]/35 text-[#D4A853] text-xs font-semibold cursor-pointer shrink-0"
+                    >
+                      <Volume2 className="w-3.5 h-3.5" />
+                      <span>{lang === 'ar' ? 'تجربة الصوت' : 'Test Sound'}</span>
+                    </button>
+                  </div>
+                </div>
+
+                {/* Unified Gemini AI Story Segmentation & Synced Voiceover Studio */}
+                <div className="rounded-xl bg-[#0B0D11] border border-[#D4A853]/30 p-3.5 space-y-3">
+                  <div className="flex items-center justify-between gap-2">
+                    <div className="flex items-center gap-2 min-w-0">
+                      <Sparkles className="w-4 h-4 text-[#D4A853] shrink-0" />
+                      <span className="text-xs font-bold text-white truncate">{t.studio.aiStoryTitle}</span>
+                    </div>
+                    <div className="flex items-center gap-2 shrink-0">
+                      {settings.storySegments && settings.storySegments.length > 0 && (
+                        <span className="text-[10px] font-mono text-[#D4A853]">
+                          {settings.storySegments.filter((s) => Boolean(s.audioBase64)).length}/
+                          {settings.storySegments.length} {t.studio.aiStorySegmentsCount}
+                        </span>
+                      )}
+                      <label className="inline-flex items-center gap-1.5 px-2 py-1 rounded-lg bg-[#12151C] border border-white/10 text-[11px] text-gray-200 cursor-pointer">
+                        <input
+                          type="checkbox"
+                          checked={Boolean(settings.voiceoverEnabled)}
+                          onChange={(e) =>
+                            onSettingsChange({ ...settings, voiceoverEnabled: e.target.checked })
+                          }
+                          className="accent-[#D4A853]"
+                        />
+                        <span>{lang === 'ar' ? 'تفعيل' : 'On'}</span>
+                      </label>
+                    </div>
+                  </div>
+
+                  <p className="text-[11px] text-gray-400 leading-relaxed">{t.studio.aiStoryDesc}</p>
+
+                  {/* Style Mode Toggle (Fast Shorts vs Deep Analysis) */}
+                  <div className="grid grid-cols-2 gap-2">
+                    {(
+                      [
+                        ['shorts', `⚡ ${t.studio.aiStoryModeShorts}`],
+                        ['deep', `🎓 ${t.studio.aiStoryModeDeep}`],
+                      ] as const
+                    ).map(([modeVal, modeLabel]) => {
+                      const activeMode = settings.commentaryStyleMode || 'deep';
+                      const isSel = activeMode === modeVal;
+                      return (
+                        <button
+                          key={modeVal}
+                          type="button"
+                          disabled={analyzingStory || generatingVoice}
+                          onClick={() =>
+                            onSettingsChange({ ...settings, commentaryStyleMode: modeVal })
+                          }
+                          className={`py-2 px-2 rounded-lg border text-[11px] font-bold cursor-pointer transition-colors disabled:opacity-50 ${
+                            isSel
+                              ? 'bg-[#D4A853]/18 border-[#D4A853] text-[#F6D38B]'
+                              : 'bg-[#12151C] border-white/10 text-gray-300 hover:border-white/25'
+                          }`}
+                        >
+                          {modeLabel}
+                        </button>
+                      );
+                    })}
+                  </div>
+
+                  {/* 5 Gemini Speaker Personas */}
+                  <div className="space-y-1.5">
+                    <div className="flex items-center justify-between text-[11px] text-gray-400">
+                      <span>{t.studio.voiceoverSelectSpeaker}</span>
+                      {voiceEngineUsed && (
+                        <span className="text-[10px] text-[#D4A853]">
+                          {voiceEngineUsed === 'gemini-tts'
+                            ? 'Gemini AI'
+                            : lang === 'ar'
+                            ? 'صوت الهاتف (بدون خادم)'
+                            : 'Device TTS (Offline)'}
+                        </span>
+                      )}
+                    </div>
+                    <div className="grid grid-cols-1 gap-1.5">
+                      {GEMINI_VOICES.map((persona) => {
+                        const activeVoiceId = settings.voiceoverVoice || (lang === 'ar' ? 'Charon' : 'Fenrir');
+                        const isSelected = activeVoiceId === persona.id;
+                        const isSampling = previewingVoiceId === persona.id;
+                        return (
+                          <div
+                            key={persona.id}
+                            className={`flex items-center justify-between gap-2 p-2 rounded-lg border transition-colors ${
+                              isSelected
+                                ? 'bg-[#D4A853]/12 border-[#D4A853]/50'
+                                : 'bg-[#12151C] border-white/8 hover:border-white/18'
+                            }`}
+                          >
+                            <button
+                              type="button"
+                              onClick={() => onSettingsChange({ ...settings, voiceoverVoice: persona.id })}
+                              className="flex-1 flex items-center gap-2.5 text-start cursor-pointer min-w-0"
+                            >
+                              <span
+                                className="w-2.5 h-2.5 rounded-full shrink-0"
+                                style={{ backgroundColor: persona.badgeColor }}
+                              />
+                              <div className="min-w-0">
+                                <div className="text-xs font-semibold text-white truncate">
+                                  {lang === 'ar' ? persona.nameAr : persona.nameEn}
+                                </div>
+                                <div className="text-[10px] text-gray-400 truncate">
+                                  {lang === 'ar' ? persona.roleAr : persona.roleEn}
+                                </div>
+                              </div>
+                            </button>
+                            <button
+                              type="button"
+                              disabled={Boolean(previewingVoiceId) || generatingVoice || analyzingStory}
+                              onClick={() => handlePreviewGeminiVoice(persona.id)}
+                              className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-md bg-white/8 hover:bg-white/15 border border-white/10 text-[11px] font-medium text-gray-100 cursor-pointer disabled:opacity-50 shrink-0"
+                            >
+                              <Volume2 className={`w-3 h-3 text-[#D4A853] ${isSampling ? 'animate-pulse' : ''}`} />
+                              <span>{isSampling ? '...' : t.studio.voiceoverPreviewBtn}</span>
+                            </button>
+                          </div>
+                        );
+                      })}
+                    </div>
+                  </div>
+
+                  {/* Two-Step or One-Click Story Analysis & Synced Audio Generation */}
+                  <div className="grid grid-cols-1 gap-2">
+                    <button
+                      type="button"
+                      disabled={analyzingStory || generatingVoice || Boolean(previewingVoiceId) || game.moves.length === 0}
+                      onClick={() => runFullStoryScriptAnalysis()}
+                      className="w-full py-2.5 px-3 rounded-lg bg-[#12151C] hover:bg-[#191E29] border border-[#D4A853]/35 text-[#F3F4F6] text-xs font-bold flex items-center justify-center gap-2 cursor-pointer disabled:opacity-50"
+                    >
+                      <Wand2 className={`w-3.5 h-3.5 text-[#D4A853] ${analyzingStory ? 'animate-spin' : ''}`} />
+                      <span>
+                        {analyzingStory
+                          ? `${t.studio.aiStoryAnalyzing} ${storyProgress}`
+                          : t.studio.aiStoryAnalyzeBtn}
+                      </span>
+                    </button>
+
+                    <div className="flex items-center gap-2">
+                      <button
+                        type="button"
+                        disabled={generatingVoice || analyzingStory || Boolean(previewingVoiceId) || game.moves.length === 0}
+                        onClick={handleGenerateVoiceovers}
+                        className="flex-1 py-2.5 px-3 rounded-lg bg-[#D4A853]/25 hover:bg-[#D4A853]/35 border border-[#D4A853]/55 text-[#F6D38B] text-xs font-bold flex items-center justify-center gap-2 cursor-pointer disabled:opacity-50"
+                      >
+                        <Mic className={`w-3.5 h-3.5 ${generatingVoice ? 'animate-pulse' : ''}`} />
+                        <span>
+                          {generatingVoice
+                            ? `${t.studio.generateVoiceover} (${voiceProgress})`
+                            : t.studio.aiStorySyncVoiceBtn}
+                        </span>
+                      </button>
+
+                      {((settings.storySegments && settings.storySegments.length > 0) ||
+                        Object.keys(settings.voiceoverClips || {}).length > 0) && (
+                        <button
+                          type="button"
+                          disabled={generatingVoice || analyzingStory}
+                          onClick={() => {
+                            stopLiveVoiceover();
+                            onSettingsChange({
+                              ...settings,
+                              storySegments: undefined,
+                              voiceoverClips: {},
+                              voiceoverEnabled: false,
+                            });
+                          }}
+                          className="px-3 py-2.5 rounded-lg bg-[#12151C] hover:bg-red-500/15 border border-white/10 hover:border-red-400/30 text-[11px] text-gray-300 hover:text-red-300 cursor-pointer disabled:opacity-50 shrink-0"
+                        >
+                          {t.studio.aiStoryClearBtn}
+                        </button>
+                      )}
+                    </div>
+                  </div>
+
+                  {/* Interactive Synced Storyboard Segments List */}
+                  {settings.storySegments && settings.storySegments.length > 0 && (
+                    <div className="space-y-2 max-h-80 overflow-y-auto pr-1 pt-1 border-t border-white/8">
+                      {settings.storySegments.map((seg) => {
+                        const plyBadge =
+                          seg.phase === 'intro'
+                            ? lang === 'ar'
+                              ? 'المقدمة'
+                              : 'Intro'
+                            : seg.phase === 'outro'
+                            ? lang === 'ar'
+                              ? 'الخاتمة'
+                              : 'Outro'
+                            : seg.startPly === seg.endPly
+                            ? lang === 'ar'
+                              ? `نقلة #${seg.startPly}`
+                              : `Ply #${seg.startPly}`
+                            : lang === 'ar'
+                            ? `نقلات ${seg.startPly}–${seg.endPly}`
+                            : `Plies ${seg.startPly}–${seg.endPly}`;
+
+                        const isSegPlaying = playingSegmentId === seg.id;
+                        return (
+                          <div
+                            key={seg.id}
+                            className={`p-2.5 rounded-lg border space-y-1.5 ${
+                              seg.phase === 'tactic'
+                                ? 'bg-[#D4A853]/8 border-[#D4A853]/35'
+                                : 'bg-[#12151C] border-white/8'
+                            }`}
+                          >
+                            <div className="flex items-center justify-between gap-2">
+                              <div className="flex items-center gap-1.5 min-w-0">
+                                <span className="px-1.5 py-0.5 rounded bg-white/8 text-[10px] font-mono font-bold text-[#D4A853] shrink-0">
+                                  {plyBadge}
+                                </span>
+                                <span className="text-[11px] font-semibold text-white truncate">
+                                  {seg.title}
+                                </span>
+                              </div>
+                              <div className="flex items-center gap-1.5 shrink-0">
+                                {seg.audioDurationSec ? (
+                                  <span className="px-1.5 py-0.5 rounded bg-emerald-500/15 text-emerald-300 text-[10px] font-mono">
+                                    {seg.audioDurationSec.toFixed(1)}s
+                                  </span>
+                                ) : (
+                                  <span className="text-[10px] text-gray-500">
+                                    {lang === 'ar' ? 'بلا صوت' : 'No audio'}
+                                  </span>
+                                )}
+                                <button
+                                  type="button"
+                                  disabled={generatingVoice || analyzingStory || Boolean(playingSegmentId)}
+                                  onClick={() => handlePlayOrSynthesizeSegment(seg)}
+                                  className="inline-flex items-center gap-1 px-2 py-1 rounded bg-white/8 hover:bg-white/15 border border-white/10 text-[10px] font-semibold text-white cursor-pointer disabled:opacity-50"
+                                >
+                                  <Play className={`w-2.5 h-2.5 text-[#D4A853] ${isSegPlaying ? 'animate-pulse' : ''}`} />
+                                  <span>{isSegPlaying ? '...' : t.studio.aiStoryPlaySeg}</span>
+                                </button>
+                              </div>
+                            </div>
+                            <textarea
+                              rows={2}
+                              value={seg.text}
+                              onChange={(e) => handleUpdateStorySegmentText(seg.id, e.target.value)}
+                              className="w-full rounded bg-[#0B0D11] border border-white/10 px-2 py-1.5 text-[11px] text-gray-200 leading-relaxed resize-none focus:outline-none focus:border-[#D4A853]/50"
+                            />
+                          </div>
+                        );
+                      })}
+                    </div>
+                  )}
+
+                  {storyError && <p className="text-[11px] text-red-400">{storyError}</p>}
+                  {voiceError && <p className="text-[11px] text-red-400">{voiceError}</p>}
+                </div>
+
+                <div className="grid grid-cols-2 gap-3">
+                  <div>
+                    <div className="flex justify-between text-xs text-gray-300 mb-1">
+                      <span>{t.studio.animationSpeed}</span>
+                      <span className="font-mono tabular-nums">{settings.animationSpeed.toFixed(2)}x</span>
+                    </div>
+                    <input
+                      type="range"
+                      min={0.5}
+                      max={3.0}
+                      step={0.1}
+                      value={settings.animationSpeed}
+                      onChange={(e) => onSettingsChange({ ...settings, animationSpeed: Number(e.target.value) })}
+                      className="w-full accent-[#D4A853]"
+                    />
+                  </div>
+                  <div>
+                    <div className="flex justify-between text-xs text-gray-300 mb-1">
+                      <span>{t.studio.moveDuration}</span>
+                      <span className="font-mono tabular-nums">{settings.moveDurationSec.toFixed(2)}s</span>
+                    </div>
+                    <input
+                      type="range"
+                      min={0.4}
+                      max={2.5}
+                      step={0.05}
+                      value={settings.moveDurationSec}
+                      onChange={(e) => onSettingsChange({ ...settings, moveDurationSec: Number(e.target.value) })}
+                      className="w-full accent-[#D4A853]"
+                    />
+                  </div>
+                </div>
+
+                <div className="grid grid-cols-2 gap-3">
+                  <div>
+                    <div className="flex justify-between text-xs text-gray-300 mb-1">
+                      <span>{t.studio.introDuration}</span>
+                      <span className="font-mono tabular-nums">{settings.introDurationSec.toFixed(1)}s</span>
+                    </div>
+                    <input
+                      type="range"
+                      min={0}
+                      max={4}
+                      step={0.2}
+                      value={settings.introDurationSec}
+                      onChange={(e) => onSettingsChange({ ...settings, introDurationSec: Number(e.target.value) })}
+                      className="w-full accent-[#D4A853]"
+                    />
+                  </div>
+                  <div>
+                    <div className="flex justify-between text-xs text-gray-300 mb-1">
+                      <span>{t.studio.outroDuration}</span>
+                      <span className="font-mono tabular-nums">{settings.outroDurationSec.toFixed(1)}s</span>
+                    </div>
+                    <input
+                      type="range"
+                      min={0}
+                      max={5}
+                      step={0.2}
+                      value={settings.outroDurationSec}
+                      onChange={(e) => onSettingsChange({ ...settings, outroDurationSec: Number(e.target.value) })}
+                      className="w-full accent-[#D4A853]"
+                    />
+                  </div>
+                </div>
+
+                {/* Aspect Ratio, Resolution, FPS */}
+                <div className="space-y-3 pt-2 border-t border-white/8">
+                  <div>
+                    <label className="block text-xs font-medium text-gray-300 mb-1.5">
+                      {t.studio.aspectRatio}
+                    </label>
+                    <div className="grid grid-cols-3 gap-2">
+                      {(['16:9', '9:16', '1:1'] as const).map((ar) => (
+                        <button
+                          key={ar}
+                          type="button"
+                          onClick={() => onSettingsChange({ ...settings, aspectRatio: ar })}
+                          className={`py-2 rounded-lg border text-xs font-mono font-semibold cursor-pointer ${
+                            settings.aspectRatio === ar
+                              ? 'border-[#D4A853] bg-[#D4A853]/15 text-[#D4A853]'
+                              : 'border-white/10 bg-[#0B0D11] text-gray-300'
+                          }`}
+                        >
+                          {ar}
+                        </button>
+                      ))}
+                    </div>
+                  </div>
+
+                  <div className="grid grid-cols-2 gap-3">
+                    <div>
+                      <label className="block text-xs font-medium text-gray-300 mb-1.5">
+                        {t.studio.resolution}
+                      </label>
+                      <div className="grid grid-cols-2 gap-2">
+                        {(['720p', '1080p'] as const).map((res) => (
+                          <button
+                            key={res}
+                            type="button"
+                            onClick={() => onSettingsChange({ ...settings, resolution: res })}
+                            className={`py-2 rounded-lg border text-xs font-mono font-semibold cursor-pointer ${
+                              settings.resolution === res
+                                ? 'border-[#D4A853] bg-[#D4A853]/15 text-[#D4A853]'
+                                : 'border-white/10 bg-[#0B0D11] text-gray-300'
+                            }`}
+                          >
+                            {res}
+                          </button>
+                        ))}
+                      </div>
+                    </div>
+
+                    <div>
+                      <label className="block text-xs font-medium text-gray-300 mb-1.5">
+                        {t.studio.frameRate}
+                      </label>
+                      <div className="grid grid-cols-2 gap-2">
+                        {([30, 60] as const).map((fpsVal) => (
+                          <button
+                            key={fpsVal}
+                            type="button"
+                            onClick={() => onSettingsChange({ ...settings, fps: fpsVal })}
+                            className={`py-2 rounded-lg border text-xs font-mono font-semibold cursor-pointer ${
+                              settings.fps === fpsVal
+                                ? 'border-[#D4A853] bg-[#D4A853]/15 text-[#D4A853]'
+                                : 'border-white/10 bg-[#0B0D11] text-gray-300'
+                            }`}
+                          >
+                            {fpsVal} fps
+                          </button>
+                        ))}
+                      </div>
+                    </div>
+                  </div>
+
+                  {/* Export Quality & Locked Clean Focus Mode */}
+                  <div>
+                    <label className="block text-xs font-medium text-gray-300 mb-1.5">
+                      {t.studio.exportQualityLabel}
+                    </label>
+                    <div className="grid grid-cols-3 gap-2">
+                      {(
+                        [
+                          ['fast', t.studio.qualityFast],
+                          ['standard', t.studio.qualityStandard],
+                          ['high', t.studio.qualityHigh],
+                        ] as const
+                      ).map(([qVal, qLabel]) => (
+                        <button
+                          key={qVal}
+                          type="button"
+                          onClick={() => onSettingsChange({ ...settings, exportQuality: qVal })}
+                          className={`py-2 px-1.5 rounded-lg border text-[11px] font-semibold cursor-pointer ${
+                            (settings.exportQuality || 'standard') === qVal
+                              ? 'border-[#D4A853] bg-[#D4A853]/15 text-[#D4A853]'
+                              : 'border-white/10 bg-[#0B0D11] text-gray-300'
+                          }`}
+                        >
+                          {qLabel}
+                        </button>
+                      ))}
+                    </div>
+                  </div>
+
+                  <label className="flex items-center justify-between p-2.5 rounded-lg bg-[#0B0D11] border border-white/10 text-xs text-gray-200 cursor-pointer">
+                    <span>{t.studio.cleanFocusMode}</span>
+                    <input
+                      type="checkbox"
+                      checked={Boolean(settings.cleanFocusMode)}
+                      onChange={(e) => onSettingsChange({ ...settings, cleanFocusMode: e.target.checked })}
+                      className="accent-[#D4A853]"
+                    />
+                  </label>
+
+                  {/* Auto Thumbnail Generator */}
+                  <div className="pt-2 border-t border-white/8 space-y-2.5">
+                    <button
+                      type="button"
+                      disabled={generatingThumb || game.moves.length === 0}
+                      onClick={handleGenerateThumbnail}
+                      className="w-full py-2.5 px-3 rounded-lg bg-white/10 hover:bg-white/16 border border-white/12 text-white text-xs font-bold flex items-center justify-center gap-2 cursor-pointer disabled:opacity-50"
+                    >
+                      <ImageIcon className="w-4 h-4 text-[#D4A853]" />
+                      <span>{generatingThumb ? '...' : t.studio.generateThumbnail}</span>
+                    </button>
+
+                    {generatedThumbUrl && (
+                      <div className="rounded-xl bg-[#0B0D11] border border-[#D4A853]/35 p-2.5 space-y-2">
+                        <img
+                          src={generatedThumbUrl}
+                          alt="Video Thumbnail"
+                          className="w-full rounded-lg border border-white/10"
+                        />
+                        <a
+                          href={generatedThumbUrl}
+                          download={`${(settings.videoTitle || 'silentmate_thumbnail').replace(/[^a-zA-Z0-9\u0600-\u06FF_-]+/g, '_')}.png`}
+                          className="w-full py-2 px-3 rounded-lg bg-[#D4A853] hover:bg-[#E2BA6A] text-[#0B0D11] text-xs font-bold flex items-center justify-center gap-1.5"
+                        >
+                          <Download className="w-3.5 h-3.5" />
+                          <span>{t.studio.downloadThumbnail}</span>
+                        </a>
+                      </div>
+                    )}
+                  </div>
+                </div>
+              </div>
+            )}
+          </div>
+        </div>
+      </div>
+    </div>
+  );
+};
