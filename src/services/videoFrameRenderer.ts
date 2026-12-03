@@ -94,6 +94,7 @@ export interface MoveTimingSlot {
   endSec: number;
   extraPauseSec: number;
   puzzleFreezeSec: number;
+  isSlowMo?: boolean;
 }
 
 export interface StoryTimelineAnchor {
@@ -428,6 +429,7 @@ export function computeTimeline(game: ParsedGame, settings: VideoSettings): Time
       puzzleFreezeSec: number;
       hypotheticalDraft: ReturnType<typeof buildHypotheticalReplayForMove>;
       ghostDurationSec: number;
+      isSlowMo: boolean;
     }
 
     const drafts: DraftMove[] = [];
@@ -459,7 +461,24 @@ export function computeTimeline(game: ParsedGame, settings: VideoSettings): Time
           slotMoveDur = Math.max(0.32, effectiveMoveDuration * critMult);
         }
       }
-      const slotGlideDur = Math.min(glideDuration, Math.max(0.08, slotMoveDur * glideFraction));
+      let slotGlideDur = Math.min(glideDuration, Math.max(0.08, slotMoveDur * glideFraction));
+
+      // Dramatic Slow-Mo on critical turning points (or per-move override)
+      const isCriticalSlowMoEligible =
+        move.isCheckmate ||
+        move.classification === 'brilliant' ||
+        move.classification === 'blunder' ||
+        Boolean(move.analysis?.isSacrifice);
+      const isSlowMo =
+        ann?.slowMo === true ||
+        (settings.dramaticSlowMoEnabled !== false &&
+          ann?.slowMo !== false &&
+          isCriticalSlowMoEligible);
+      if (isSlowMo) {
+        const factor = Math.max(1.1, Math.min(2.4, settings.dramaticSlowMoFactor ?? 1.45));
+        slotGlideDur = Math.min(1.85, Math.max(slotGlideDur * factor, 0.36));
+        slotMoveDur = Math.max(slotMoveDur, slotGlideDur + 0.14);
+      }
 
       let extraPauseSec = 0;
 
@@ -502,6 +521,7 @@ export function computeTimeline(game: ParsedGame, settings: VideoSettings): Time
         puzzleFreezeSec,
         hypotheticalDraft,
         ghostDurationSec,
+        isSlowMo,
       });
     }
 
@@ -582,6 +602,7 @@ export function computeTimeline(game: ParsedGame, settings: VideoSettings): Time
         endSec,
         extraPauseSec: dm.extraPauseSec,
         puzzleFreezeSec: dm.puzzleFreezeSec,
+        isSlowMo: dm.isSlowMo,
       });
       cursor = endSec;
     }
@@ -1211,6 +1232,214 @@ function buildAutoVideoArrowsForMove(move: GameMove): BoardArrow[] {
     });
   }
   return list;
+}
+
+interface TacticalMotifInfo {
+  label: string;
+  color: string;
+  targets: string[];
+}
+
+const MOTIF_CACHE = new Map<string, TacticalMotifInfo | null>();
+
+function getPieceTargetsFromSquare(
+  boardMap: Map<string, { type: PieceType; color: PieceColor }>,
+  fromSq: string,
+  pieceType: PieceType,
+  pieceColor: PieceColor
+): string[] {
+  const f0 = fromSq.charCodeAt(0) - 97;
+  const r0 = parseInt(fromSq[1], 10) - 1;
+  const targets: string[] = [];
+  const pushIfEnemy = (f: number, r: number) => {
+    if (f < 0 || f > 7 || r < 0 || r > 7) return false;
+    const sq = String.fromCharCode(97 + f) + String(r + 1);
+    const occ = boardMap.get(sq);
+    if (!occ) return true; // empty square: ray continues
+    if (occ.color !== pieceColor) targets.push(sq);
+    return false; // blocked
+  };
+
+  if (pieceType === 'p') {
+    const dir = pieceColor === 'w' ? 1 : -1;
+    for (const df of [-1, 1]) {
+      const f = f0 + df;
+      const r = r0 + dir;
+      if (f >= 0 && f <= 7 && r >= 0 && r <= 7) {
+        const sq = String.fromCharCode(97 + f) + String(r + 1);
+        const occ = boardMap.get(sq);
+        if (occ && occ.color !== pieceColor) targets.push(sq);
+      }
+    }
+  } else if (pieceType === 'n') {
+    const jumps = [
+      [1, 2], [2, 1], [-1, 2], [-2, 1],
+      [1, -2], [2, -1], [-1, -2], [-2, -1],
+    ];
+    for (const [df, dr] of jumps) pushIfEnemy(f0 + df, r0 + dr);
+  } else if (pieceType === 'k') {
+    for (let df = -1; df <= 1; df++) {
+      for (let dr = -1; dr <= 1; dr++) {
+        if (df === 0 && dr === 0) continue;
+        pushIfEnemy(f0 + df, r0 + dr);
+      }
+    }
+  } else {
+    const dirs: Array<[number, number]> = [];
+    if (pieceType === 'b' || pieceType === 'q') {
+      dirs.push([1, 1], [1, -1], [-1, 1], [-1, -1]);
+    }
+    if (pieceType === 'r' || pieceType === 'q') {
+      dirs.push([1, 0], [-1, 0], [0, 1], [0, -1]);
+    }
+    for (const [df, dr] of dirs) {
+      for (let step = 1; step <= 7; step++) {
+        if (!pushIfEnemy(f0 + df * step, r0 + dr * step)) break;
+      }
+    }
+  }
+  return targets;
+}
+
+const PIECE_VAL: Record<PieceType, number> = { p: 1, n: 3, b: 3, r: 5, q: 9, k: 100 };
+
+function detectTacticalMotifForMove(move: GameMove): TacticalMotifInfo | null {
+  const key = `${move.ply}_${move.afterFen}`;
+  if (MOTIF_CACHE.has(key)) return MOTIF_CACHE.get(key) || null;
+
+  let result: TacticalMotifInfo | null = null;
+  const boardAfter = fenToPiecesMap(move.afterFen);
+  const movedType: PieceType = (move.promotion || move.piece) as PieceType;
+  const enemyTargets = getPieceTargetsFromSquare(boardAfter, move.to, movedType, move.color);
+
+  const valuableTargets = enemyTargets.filter((sq) => {
+    const occ = boardAfter.get(sq);
+    if (!occ) return false;
+    return PIECE_VAL[occ.type] >= 3 || PIECE_VAL[occ.type] > PIECE_VAL[movedType];
+  });
+
+  if (valuableTargets.length >= 2) {
+    result = {
+      label: 'FORK',
+      color: '#22D3EE',
+      targets: valuableTargets.slice(0, 2),
+    };
+  } else if (move.analysis?.isSacrifice) {
+    result = {
+      label: 'SACRIFICE',
+      color: '#F59E0B',
+      targets: valuableTargets.slice(0, 1),
+    };
+  } else if (move.promotion) {
+    result = {
+      label: 'PROMOTION',
+      color: '#A855F7',
+      targets: valuableTargets.slice(0, 1),
+    };
+  } else if (move.isCheck && !move.isCheckmate && valuableTargets.length >= 1) {
+    result = {
+      label: 'CHECK!',
+      color: '#F97316',
+      targets: valuableTargets.slice(0, 1),
+    };
+  }
+
+  if (MOTIF_CACHE.size > 400) MOTIF_CACHE.clear();
+  MOTIF_CACHE.set(key, result);
+  return result;
+}
+
+function drawBurstImpactEffects(
+  ctx: CanvasRenderingContext2D,
+  centerX: number,
+  centerY: number,
+  squareSize: number,
+  scale: number,
+  progress: number,
+  accentColor: string,
+  seed: number,
+  isCheckmate: boolean
+) {
+  if (progress <= 0 || progress >= 1) return;
+  const easeOut = 1 - Math.pow(1 - progress, 2.5);
+  const alpha = 1 - progress;
+
+  ctx.save();
+  // Primary expanding shockwave ring
+  ctx.strokeStyle = accentColor;
+  ctx.globalAlpha = alpha * 0.85;
+  ctx.lineWidth = Math.max(1.5, (isCheckmate ? 4.2 : 3.0) * scale * (1 - progress * 0.5));
+  ctx.beginPath();
+  ctx.arc(centerX, centerY, squareSize * (0.22 + easeOut * (isCheckmate ? 0.92 : 0.62)), 0, Math.PI * 2);
+  ctx.stroke();
+
+  // Secondary inner ring for climaxes
+  if (isCheckmate || progress < 0.72) {
+    ctx.globalAlpha = alpha * 0.45;
+    ctx.lineWidth = Math.max(1, 1.8 * scale);
+    ctx.beginPath();
+    ctx.arc(centerX, centerY, squareSize * (0.12 + easeOut * 0.38), 0, Math.PI * 2);
+    ctx.stroke();
+  }
+
+  // Deterministic radial spark particles
+  const count = isCheckmate ? 18 : 12;
+  for (let i = 0; i < count; i++) {
+    const angle = (i / count) * Math.PI * 2 + ((seed * 37 + i * 19) % 100) * 0.004;
+    const speedMult = 0.68 + ((seed * 13 + i * 29) % 10) * 0.055;
+    const dist = squareSize * (0.16 + easeOut * (isCheckmate ? 0.85 : 0.58) * speedMult);
+    const px = centerX + Math.cos(angle) * dist;
+    const py = centerY + Math.sin(angle) * dist;
+    const r = Math.max(1.2, (isCheckmate ? 3.8 : 2.8) * scale * (1 - progress * 0.65));
+
+    ctx.fillStyle = i % 3 === 0 ? '#FFFFFF' : accentColor;
+    ctx.globalAlpha = alpha * (i % 2 === 0 ? 0.92 : 0.72);
+    ctx.beginPath();
+    ctx.arc(px, py, r, 0, Math.PI * 2);
+    ctx.fill();
+  }
+  ctx.restore();
+}
+
+function drawCheckmateBoardOverlay(
+  ctx: CanvasRenderingContext2D,
+  boardX: number,
+  boardY: number,
+  boardSize: number,
+  scale: number,
+  resultText: string,
+  timeSinceLand: number
+) {
+  const pop = Math.min(1, Math.max(0, timeSinceLand / 0.28));
+  if (pop <= 0.02) return;
+  const pulse = 1 + Math.sin(timeSinceLand * 7) * 0.025;
+  const label = `CHECKMATE · ${resultText || '1-0'}`;
+
+  ctx.save();
+  ctx.font = `900 ${Math.round(14 * scale)}px "Outfit", sans-serif`;
+  const pillW = Math.min(boardSize * 0.72, ctx.measureText(label).width + 36 * scale);
+  const pillH = Math.round(30 * scale);
+  const cx = boardX + boardSize / 2;
+  const cy = boardY + Math.round(26 * scale);
+
+  ctx.translate(cx, cy);
+  ctx.scale(pop * pulse, pop * pulse);
+
+  ctx.shadowColor = 'rgba(239, 68, 68, 0.7)';
+  ctx.shadowBlur = 16 * scale;
+  ctx.fillStyle = 'rgba(18, 12, 16, 0.92)';
+  ctx.strokeStyle = '#EF4444';
+  ctx.lineWidth = Math.max(1.5, 2 * scale);
+  drawRoundedRect(ctx, -pillW / 2, -pillH / 2, pillW, pillH, pillH / 2);
+  ctx.fill();
+  ctx.stroke();
+
+  ctx.shadowColor = 'transparent';
+  ctx.fillStyle = '#FEE2E2';
+  ctx.textAlign = 'center';
+  ctx.textBaseline = 'middle';
+  ctx.fillText(label, 0, 1);
+  ctx.restore();
 }
 
 function wrapTextLines(
@@ -2387,13 +2616,23 @@ export function renderVideoFrame(
 
   let shakeX = 0;
   let shakeY = 0;
-  if (triggerImpact && activeSlot && !inViralHook && !inIntro && !inOutro && !activeTransition && !inPuzzleFreeze) {
+  const shakeScale = Math.max(0, Math.min(2.0, settings.cameraShakeIntensity ?? 1.0));
+  if (
+    shakeScale > 0.01 &&
+    triggerImpact &&
+    activeSlot &&
+    !inViralHook &&
+    !inIntro &&
+    !inOutro &&
+    !activeTransition &&
+    !inPuzzleFreeze
+  ) {
     const glideDur = activeSlot.glideEndSec - activeSlot.moveBeginSec;
     const landTime = activeSlot.moveBeginSec + glideDur * 0.92;
     const timeSinceLand = timeSec - landTime;
     if (timeSinceLand >= 0 && timeSinceLand < 0.34) {
       const decay = 1 - timeSinceLand / 0.34;
-      const amp = (activeMove?.isCheckmate ? 6.5 : 4.2) * scale * decay;
+      const amp = (activeMove?.isCheckmate ? 6.5 : 4.2) * scale * decay * shakeScale;
       shakeX = Math.sin(timeSinceLand * 58) * amp;
       shakeY = Math.cos(timeSinceLand * 47) * amp * 0.75;
     }
@@ -2844,43 +3083,129 @@ export function renderVideoFrame(
     const mx = renderBoardX + (fromG.col + (toG.col - fromG.col) * easedT) * squareSize;
     const my = renderBoardY + (fromG.row + (toG.row - fromG.row) * easedT) * squareSize;
 
-    const lift = 1 + Math.sin(easedT * Math.PI) * 0.06;
+    // Dramatic Slow-Mo pre-impact threat sightline
+    if (activeSlot?.isSlowMo && moveLocalT < 0.92) {
+      ctx.save();
+      ctx.strokeStyle =
+        effectiveBadge === 'blunder'
+          ? 'rgba(248, 113, 113, 0.52)'
+          : 'rgba(56, 189, 248, 0.48)';
+      ctx.lineWidth = Math.max(2, 3 * scale);
+      ctx.setLineDash([squareSize * 0.14, squareSize * 0.12]);
+      ctx.beginPath();
+      ctx.moveTo(
+        renderBoardX + (fromG.col + 0.5) * squareSize,
+        renderBoardY + (fromG.row + 0.5) * squareSize
+      );
+      ctx.lineTo(
+        renderBoardX + (toG.col + 0.5) * squareSize,
+        renderBoardY + (toG.row + 0.5) * squareSize
+      );
+      ctx.stroke();
+      ctx.restore();
+    }
+
     const drawPieceType: PieceType =
       activeMove.promotion && easedT > 0.85 ? activeMove.promotion : activeMove.piece;
+    const arc = Math.sin(Math.min(1, Math.max(0, easedT)) * Math.PI);
+
+    // 1. Optional Motion Ghost Trail for long sliding/leaping moves
+    const travelSquares = Math.hypot(toG.col - fromG.col, toG.row - fromG.row);
+    if (settings.pieceMotionTrail !== false && travelSquares > 1.15 && easedT > 0.08) {
+      const trailIntensity = Math.max(0.15, Math.min(1.0, settings.pieceTrailIntensity ?? 0.65));
+      const trailSteps = [0.18, 0.11, 0.05];
+      trailSteps.forEach((lag, idx) => {
+        const te = Math.max(0, easedT - lag);
+        if (te <= 0.01) return;
+        const tx = renderBoardX + (fromG.col + (toG.col - fromG.col) * te) * squareSize;
+        const ty = renderBoardY + (fromG.row + (toG.row - fromG.row) * te) * squareSize;
+        const tAlpha = (0.12 + idx * 0.09) * trailIntensity * (1 - easedT * 0.45);
+        if (tAlpha > 0.02) {
+          drawChessPieceOnCanvas(
+            ctx,
+            activeMove.piece,
+            activeMove.color,
+            tx,
+            ty,
+            squareSize,
+            settings.pieceTheme,
+            tAlpha
+          );
+        }
+      });
+    }
+
+    // 2. Dynamic 3D Lift & Drifting Soft Drop Shadow
+    const useLiftShadow = settings.pieceShadowAndLift !== false;
+    const lift = useLiftShadow ? 1 + arc * 0.13 : 1 + arc * 0.04;
     const offset = (squareSize * (lift - 1)) / 2;
+    const floatYOffset = useLiftShadow ? -arc * squareSize * 0.09 : 0;
+
+    if (useLiftShadow && arc > 0.04) {
+      ctx.save();
+      ctx.fillStyle = `rgba(0, 0, 0, ${0.34 - arc * 0.12})`;
+      ctx.beginPath();
+      ctx.ellipse(
+        mx + squareSize * 0.5,
+        my + squareSize * (0.84 + arc * 0.08),
+        squareSize * (0.31 + arc * 0.06),
+        squareSize * (0.11 + arc * 0.03),
+        0,
+        0,
+        Math.PI * 2
+      );
+      ctx.fill();
+      ctx.restore();
+    }
 
     drawChessPieceOnCanvas(
       ctx,
       drawPieceType,
       activeMove.color,
       mx - offset,
-      my - offset,
+      my - offset + floatYOffset,
       squareSize * lift,
       settings.pieceTheme,
       1
     );
+  }
 
-    if ((activeMove.captured || triggerImpact) && easedT > 0.72) {
-      const ringProgress = (easedT - 0.72) / 0.28;
-      ctx.save();
-      ctx.strokeStyle =
+  // Post-land Shockwave Ring & Deterministic Impact Particles
+  if (
+    settings.impactParticlesEnabled !== false &&
+    activeSlot &&
+    activeMove &&
+    !inViralHook &&
+    !inIntro &&
+    !inOutro &&
+    !activeTransition &&
+    !inPuzzleFreeze &&
+    !inGhostReplay &&
+    (activeMove.captured || triggerImpact || activeMove.isCheckmate || activeMove.promotion)
+  ) {
+    const glideDur = activeSlot.glideEndSec - activeSlot.moveBeginSec;
+    const landTime = activeSlot.moveBeginSec + glideDur * 0.9;
+    const burstSpan = activeMove.isCheckmate ? 0.62 : 0.44;
+    const elapsedBurst = timeSec - landTime;
+    if (elapsedBurst >= 0 && elapsedBurst < burstSpan) {
+      const tg = squareToGrid(activeMove.to, settings.boardFlipped);
+      const burstColor =
         effectiveBadge === 'blunder'
           ? '#F87171'
-          : effectiveBadge === 'brilliant'
+          : effectiveBadge === 'brilliant' || activeMove.isCheckmate
           ? '#22D3EE'
           : tpl.accentColor;
-      ctx.globalAlpha = (1 - ringProgress) * 0.78;
-      ctx.lineWidth = 3 * scale;
-      ctx.beginPath();
-      ctx.arc(
-        renderBoardX + (toG.col + 0.5) * squareSize,
-        renderBoardY + (toG.row + 0.5) * squareSize,
-        squareSize * (0.25 + ringProgress * 0.42),
-        0,
-        Math.PI * 2
+      drawBurstImpactEffects(
+        ctx,
+        renderBoardX + (tg.col + 0.5) * squareSize,
+        renderBoardY + (tg.row + 0.5) * squareSize,
+        squareSize,
+        scale,
+        elapsedBurst / burstSpan,
+        burstColor,
+        activeMove.ply,
+        activeMove.isCheckmate
       );
-      ctx.stroke();
-      ctx.restore();
     }
   }
 
@@ -2902,12 +3227,31 @@ export function renderVideoFrame(
     ctx.restore();
   }
 
-  // Tactical Video Arrows (Manual + Optional Auto Engine Arrows)
+  // Tactical Video Arrows (Manual + Optional Auto Engine Arrows + Smart Tactical Motif Callouts)
+  let detectedMotif: TacticalMotifInfo | null = null;
   if (!inPuzzleFreeze && !inGhostReplay && visibleMove && !inViralHook && !inIntro && !activeTransition && moveLocalT >= 0.72) {
     const arrowAlpha = Math.min(1, (moveLocalT - 0.72) / 0.25);
     const combinedArrows: BoardArrow[] = [];
     if (settings.autoEngineArrows !== false) {
       combinedArrows.push(...buildAutoVideoArrowsForMove(visibleMove));
+    }
+    if (settings.tacticalMotifCallouts !== false) {
+      detectedMotif = detectTacticalMotifForMove(visibleMove);
+      if (detectedMotif && detectedMotif.targets.length > 0) {
+        detectedMotif.targets.forEach((targetSq) => {
+          const alreadyDrawn = combinedArrows.some(
+            (a) => a.from === visibleMove.to && a.to === targetSq
+          );
+          if (!alreadyDrawn) {
+            combinedArrows.push({
+              from: visibleMove.to,
+              to: targetSq,
+              color: detectedMotif!.label === 'FORK' ? 'cyan' : 'orange',
+              dashed: true,
+            });
+          }
+        });
+      }
     }
     if (activeAnn?.arrows?.length) {
       combinedArrows.push(...activeAnn.arrows);
@@ -2946,6 +3290,72 @@ export function renderVideoFrame(
       squareSize,
       settings.boardFlipped,
       popProgress
+    );
+  }
+
+  // Smart Tactical Motif Floating Pill (FORK / SACRIFICE / PROMOTION)
+  if (
+    !inPuzzleFreeze &&
+    !inGhostReplay &&
+    settings.tacticalMotifCallouts !== false &&
+    detectedMotif &&
+    visibleMove &&
+    !inViralHook &&
+    !inIntro &&
+    !activeTransition &&
+    moveLocalT >= 0.8
+  ) {
+    const mPop = Math.min(1, (moveLocalT - 0.8) / 0.18);
+    const tg = squareToGrid(visibleMove.to, settings.boardFlipped);
+    const pillText = detectedMotif.label;
+    ctx.save();
+    ctx.globalAlpha = mPop;
+    ctx.font = `800 ${Math.round(9.5 * scale)}px "JetBrains Mono", "Outfit", sans-serif`;
+    const pw = ctx.measureText(pillText).width + 12 * scale;
+    const ph = Math.round(16 * scale);
+    const px = Math.max(
+      renderBoardX + 4,
+      Math.min(renderBoardX + boardSize - pw - 4, renderBoardX + (tg.col + 0.5) * squareSize - pw / 2)
+    );
+    const py =
+      tg.row === 0
+        ? renderBoardY + (tg.row + 0.92) * squareSize
+        : renderBoardY + tg.row * squareSize - ph * 0.55;
+    ctx.fillStyle = 'rgba(11, 13, 17, 0.92)';
+    ctx.strokeStyle = detectedMotif.color;
+    ctx.lineWidth = 1.2;
+    drawRoundedRect(ctx, px, py, pw, ph, ph / 2);
+    ctx.fill();
+    ctx.stroke();
+    ctx.fillStyle = detectedMotif.color;
+    ctx.textAlign = 'center';
+    ctx.textBaseline = 'middle';
+    ctx.fillText(pillText, px + pw / 2, py + ph / 2 + 0.5);
+    ctx.restore();
+  }
+
+  // Checkmate Cinematic Banner inside board
+  if (
+    settings.checkmateBannerEnabled !== false &&
+    activeMove?.isCheckmate &&
+    activeSlot &&
+    !inPuzzleFreeze &&
+    !inGhostReplay &&
+    !inViralHook &&
+    !inIntro &&
+    !activeTransition &&
+    moveLocalT >= 0.88
+  ) {
+    const glideDur = activeSlot.glideEndSec - activeSlot.moveBeginSec;
+    const landTime = activeSlot.moveBeginSec + glideDur * 0.9;
+    drawCheckmateBoardOverlay(
+      ctx,
+      renderBoardX,
+      renderBoardY,
+      boardSize,
+      scale,
+      activeGame.result || '1-0',
+      Math.max(0.05, timeSec - landTime)
     );
   }
 
@@ -3520,14 +3930,58 @@ export function renderVideoFrame(
     }
   }
 
-  // 9. Progress Bar along bottom (hidden in Clean Focus Mode)
-  if (!settings.cleanFocusMode) {
+  // 9. Retention Progress Bar & Climax Milestone Markers along bottom
+  const retentionStyle = settings.retentionBarStyle ?? 'markers';
+  if (!settings.cleanFocusMode && retentionStyle !== 'off') {
     ctx.save();
     const prog = Math.min(1, Math.max(0, timeSec / timeline.totalDuration));
-    ctx.fillStyle = 'rgba(255, 255, 255, 0.1)';
-    ctx.fillRect(0, height - Math.round(4 * scale), width, Math.round(4 * scale));
-    ctx.fillStyle = tpl.accentColor;
-    ctx.fillRect(0, height - Math.round(4 * scale), width * prog, Math.round(4 * scale));
+    const barH = retentionStyle === 'markers' ? Math.round(6 * scale) : Math.round(4 * scale);
+    const barY = height - barH;
+
+    ctx.fillStyle = 'rgba(255, 255, 255, 0.12)';
+    ctx.fillRect(0, barY, width, barH);
+
+    if (retentionStyle === 'markers') {
+      const grad = ctx.createLinearGradient(0, 0, Math.max(1, width * prog), 0);
+      grad.addColorStop(0, tpl.accentColor);
+      grad.addColorStop(1, '#FDE68A');
+      ctx.fillStyle = grad;
+      ctx.fillRect(0, barY, width * prog, barH);
+
+      // Draw glowing milestone markers for brilliant, blunder, checkmate, and chapters
+      for (const sl of timeline.moveSlots) {
+        const mv = timeline.chapters[sl.chapterIndex]?.game.moves[sl.plyIndex];
+        if (!mv) continue;
+        const isMarker =
+          mv.isCheckmate ||
+          mv.classification === 'brilliant' ||
+          mv.classification === 'blunder' ||
+          Boolean(mv.analysis?.isSacrifice);
+        if (!isMarker) continue;
+        const mxPos = Math.round((sl.moveBeginSec / timeline.totalDuration) * width);
+        const passed = timeSec >= sl.moveBeginSec;
+        const dotColor = mv.isCheckmate
+          ? '#FACC15'
+          : mv.classification === 'blunder'
+          ? '#F87171'
+          : '#22D3EE';
+        ctx.fillStyle = dotColor;
+        ctx.globalAlpha = passed ? 1 : 0.65;
+        ctx.beginPath();
+        ctx.arc(mxPos, barY + barH / 2, Math.max(2.5, barH * 0.72), 0, Math.PI * 2);
+        ctx.fill();
+      }
+      ctx.globalAlpha = 1;
+
+      for (const tr of timeline.chapterTransitions) {
+        const txPos = Math.round((tr.startSec / timeline.totalDuration) * width);
+        ctx.fillStyle = '#FFFFFF';
+        ctx.fillRect(txPos - 1, barY - Math.round(2 * scale), 2, barH + Math.round(2 * scale));
+      }
+    } else {
+      ctx.fillStyle = tpl.accentColor;
+      ctx.fillRect(0, barY, width * prog, barH);
+    }
     ctx.restore();
   }
 

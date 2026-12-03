@@ -616,6 +616,19 @@ export const VideoStudio: React.FC<VideoStudioProps> = ({
       endScreenRightLabel: settings.endScreenRightLabel,
       youtubeSubscribePrompt: settings.youtubeSubscribePrompt,
       youtubeSubscribeText: settings.youtubeSubscribeText,
+      pieceShadowAndLift: settings.pieceShadowAndLift,
+      pieceMotionTrail: settings.pieceMotionTrail,
+      pieceTrailIntensity: settings.pieceTrailIntensity,
+      cameraShakeIntensity: settings.cameraShakeIntensity,
+      impactParticlesEnabled: settings.impactParticlesEnabled,
+      checkmateBannerEnabled: settings.checkmateBannerEnabled,
+      dramaticSlowMoEnabled: settings.dramaticSlowMoEnabled,
+      dramaticSlowMoFactor: settings.dramaticSlowMoFactor,
+      tacticalMotifCallouts: settings.tacticalMotifCallouts,
+      retentionBarStyle: settings.retentionBarStyle,
+      audioCompressorEnabled: settings.audioCompressorEnabled,
+      transitionWhooshEnabled: settings.transitionWhooshEnabled,
+      checkmateSubBassEnabled: settings.checkmateSubBassEnabled,
     });
     onSettingsChange(next);
   };
@@ -1196,6 +1209,19 @@ export const VideoStudio: React.FC<VideoStudioProps> = ({
         voiceoverVoice: settings.voiceoverVoice,
         voiceoverVolume: settings.voiceoverVolume,
         commentaryStyleMode: settings.commentaryStyleMode,
+        pieceShadowAndLift: settings.pieceShadowAndLift,
+        pieceMotionTrail: settings.pieceMotionTrail,
+        pieceTrailIntensity: settings.pieceTrailIntensity,
+        cameraShakeIntensity: settings.cameraShakeIntensity,
+        impactParticlesEnabled: settings.impactParticlesEnabled,
+        checkmateBannerEnabled: settings.checkmateBannerEnabled,
+        dramaticSlowMoEnabled: settings.dramaticSlowMoEnabled,
+        dramaticSlowMoFactor: settings.dramaticSlowMoFactor,
+        tacticalMotifCallouts: settings.tacticalMotifCallouts,
+        retentionBarStyle: settings.retentionBarStyle,
+        audioCompressorEnabled: settings.audioCompressorEnabled,
+        transitionWhooshEnabled: settings.transitionWhooshEnabled,
+        checkmateSubBassEnabled: settings.checkmateSubBassEnabled,
       },
     };
     await saveBrandPreset(preset);
@@ -3687,6 +3713,218 @@ export const VideoStudio: React.FC<VideoStudioProps> = ({
                     )}
                   </div>
 
+                  {/* Granular Cinematic Director & Physics FX */}
+                  <div className="space-y-3 rounded-xl bg-[#0B0D11] border border-white/10 p-3.5">
+                    <div className="flex flex-wrap items-center justify-between gap-2">
+                      <div className="flex items-center gap-2 text-xs font-bold text-[#D4A853]">
+                        <Sparkles className="w-3.5 h-3.5" />
+                        <span>{lang === 'ar' ? 'تأثيرات الإخراج السينمائي' : 'Cinematic Director FX'}</span>
+                      </div>
+                      <div className="flex items-center gap-1.5">
+                        <button
+                          type="button"
+                          onClick={() =>
+                            onSettingsChange({
+                              ...settings,
+                              pieceShadowAndLift: true,
+                              pieceMotionTrail: true,
+                              pieceTrailIntensity: settings.pieceTrailIntensity ?? 0.65,
+                              cameraShakeIntensity: settings.cameraShakeIntensity && settings.cameraShakeIntensity > 0 ? settings.cameraShakeIntensity : 1,
+                              impactParticlesEnabled: true,
+                              checkmateBannerEnabled: true,
+                              dramaticSlowMoEnabled: true,
+                              dramaticSlowMoFactor: settings.dramaticSlowMoFactor ?? 1.45,
+                              tacticalMotifCallouts: true,
+                              retentionBarStyle: settings.retentionBarStyle && settings.retentionBarStyle !== 'off' ? settings.retentionBarStyle : 'markers',
+                            })
+                          }
+                          className="px-2 py-1 rounded-md bg-emerald-500/15 hover:bg-emerald-500/25 border border-emerald-500/30 text-emerald-300 text-[10px] font-semibold cursor-pointer"
+                        >
+                          {lang === 'ar' ? 'تفعيل الكل' : 'Enable All'}
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() =>
+                            onSettingsChange({
+                              ...settings,
+                              pieceShadowAndLift: false,
+                              pieceMotionTrail: false,
+                              cameraShakeIntensity: 0,
+                              impactParticlesEnabled: false,
+                              checkmateBannerEnabled: false,
+                              dramaticSlowMoEnabled: false,
+                              tacticalMotifCallouts: false,
+                              retentionBarStyle: 'off',
+                            })
+                          }
+                          className="px-2 py-1 rounded-md bg-white/8 hover:bg-white/14 border border-white/10 text-gray-300 text-[10px] font-semibold cursor-pointer"
+                        >
+                          {lang === 'ar' ? 'إيقاف الكل' : 'Disable All'}
+                        </button>
+                      </div>
+                    </div>
+
+                    <div className="space-y-1.5">
+                      <label className="flex items-center justify-between gap-2 px-2.5 py-2 rounded-lg bg-[#12151C] border border-white/6 text-xs text-gray-200 cursor-pointer">
+                        <span>{lang === 'ar' ? 'رفع القطع ثلاثي الأبعاد وظل الحركة' : '3D Piece Lift & Drop Shadow'}</span>
+                        <input
+                          type="checkbox"
+                          checked={settings.pieceShadowAndLift !== false}
+                          onChange={(e) => onSettingsChange({ ...settings, pieceShadowAndLift: e.target.checked })}
+                          className="accent-[#D4A853]"
+                        />
+                      </label>
+
+                      <div className="rounded-lg bg-[#12151C] border border-white/6 px-2.5 py-2 space-y-2">
+                        <label className="flex items-center justify-between gap-2 text-xs text-gray-200 cursor-pointer">
+                          <span>{lang === 'ar' ? 'أثر حركة طيفي للقطع السريعة' : 'Piece Motion Ghost Trail'}</span>
+                          <input
+                            type="checkbox"
+                            checked={settings.pieceMotionTrail !== false}
+                            onChange={(e) => onSettingsChange({ ...settings, pieceMotionTrail: e.target.checked })}
+                            className="accent-[#D4A853]"
+                          />
+                        </label>
+                        {settings.pieceMotionTrail !== false && (
+                          <div>
+                            <div className="flex justify-between text-[11px] text-gray-400 mb-1">
+                              <span>{lang === 'ar' ? 'قوة أثر الحركة' : 'Trail Intensity'}</span>
+                              <span className="font-mono text-[#D4A853]">
+                                {Math.round((settings.pieceTrailIntensity ?? 0.65) * 100)}%
+                              </span>
+                            </div>
+                            <input
+                              type="range"
+                              min={0.2}
+                              max={1.0}
+                              step={0.05}
+                              value={settings.pieceTrailIntensity ?? 0.65}
+                              onChange={(e) =>
+                                onSettingsChange({ ...settings, pieceTrailIntensity: Number(e.target.value) })
+                              }
+                              className="w-full accent-[#D4A853]"
+                            />
+                          </div>
+                        )}
+                      </div>
+
+                      <label className="flex items-center justify-between gap-2 px-2.5 py-2 rounded-lg bg-[#12151C] border border-white/6 text-xs text-gray-200 cursor-pointer">
+                        <span>{lang === 'ar' ? 'شرارات وموجة تصادم للقطات القوية' : 'Impact Burst Particles & Shockwave'}</span>
+                        <input
+                          type="checkbox"
+                          checked={settings.impactParticlesEnabled !== false}
+                          onChange={(e) => onSettingsChange({ ...settings, impactParticlesEnabled: e.target.checked })}
+                          className="accent-[#D4A853]"
+                        />
+                      </label>
+
+                      <label className="flex items-center justify-between gap-2 px-2.5 py-2 rounded-lg bg-[#12151C] border border-white/6 text-xs text-gray-200 cursor-pointer">
+                        <span>{lang === 'ar' ? 'إطار وراية الكش مات الختامية' : 'Checkmate Flash Banner'}</span>
+                        <input
+                          type="checkbox"
+                          checked={settings.checkmateBannerEnabled !== false}
+                          onChange={(e) => onSettingsChange({ ...settings, checkmateBannerEnabled: e.target.checked })}
+                          className="accent-[#D4A853]"
+                        />
+                      </label>
+
+                      <label className="flex items-center justify-between gap-2 px-2.5 py-2 rounded-lg bg-[#12151C] border border-white/6 text-xs text-gray-200 cursor-pointer">
+                        <span>{lang === 'ar' ? 'وسوم التكتيك التلقائية (شوكة / تضحية / ترقية)' : 'Smart Tactical Callouts (Fork / Sacrifice)'}</span>
+                        <input
+                          type="checkbox"
+                          checked={settings.tacticalMotifCallouts !== false}
+                          onChange={(e) => onSettingsChange({ ...settings, tacticalMotifCallouts: e.target.checked })}
+                          className="accent-[#D4A853]"
+                        />
+                      </label>
+
+                      <div className="rounded-lg bg-[#12151C] border border-white/6 px-2.5 py-2 space-y-2">
+                        <label className="flex items-center justify-between gap-2 text-xs text-gray-200 cursor-pointer">
+                          <span>{lang === 'ar' ? 'سلو موشن درامي وخط التهديد للنقلات الحاسمة' : 'Dramatic Slow-Mo & Threat Sightline'}</span>
+                          <input
+                            type="checkbox"
+                            checked={settings.dramaticSlowMoEnabled !== false}
+                            onChange={(e) => onSettingsChange({ ...settings, dramaticSlowMoEnabled: e.target.checked })}
+                            className="accent-[#D4A853]"
+                          />
+                        </label>
+                        {settings.dramaticSlowMoEnabled !== false && (
+                          <div>
+                            <div className="flex justify-between text-[11px] text-gray-400 mb-1">
+                              <span>{lang === 'ar' ? 'مقدار التباطؤ' : 'Slow-Mo Factor'}</span>
+                              <span className="font-mono text-[#D4A853]">
+                                {(settings.dramaticSlowMoFactor ?? 1.45).toFixed(2)}x
+                              </span>
+                            </div>
+                            <input
+                              type="range"
+                              min={1.1}
+                              max={2.2}
+                              step={0.05}
+                              value={settings.dramaticSlowMoFactor ?? 1.45}
+                              onChange={(e) =>
+                                onSettingsChange({ ...settings, dramaticSlowMoFactor: Number(e.target.value) })
+                              }
+                              className="w-full accent-[#D4A853]"
+                            />
+                          </div>
+                        )}
+                      </div>
+
+                      <div className="rounded-lg bg-[#12151C] border border-white/6 px-2.5 py-2">
+                        <div className="flex justify-between text-xs text-gray-200 mb-1">
+                          <span>{lang === 'ar' ? 'شدة اهتزاز الكاميرا عند الصدمة' : 'Camera Shake Intensity'}</span>
+                          <span className="font-mono text-[#D4A853]">
+                            {(settings.cameraShakeIntensity ?? 1) === 0
+                              ? lang === 'ar'
+                                ? 'مطفأ'
+                                : 'Off'
+                              : `${Math.round((settings.cameraShakeIntensity ?? 1) * 100)}%`}
+                          </span>
+                        </div>
+                        <input
+                          type="range"
+                          min={0}
+                          max={2}
+                          step={0.1}
+                          value={settings.cameraShakeIntensity ?? 1}
+                          onChange={(e) =>
+                            onSettingsChange({ ...settings, cameraShakeIntensity: Number(e.target.value) })
+                          }
+                          className="w-full accent-[#D4A853]"
+                        />
+                      </div>
+
+                      <div className="rounded-lg bg-[#12151C] border border-white/6 px-2.5 py-2 space-y-1.5">
+                        <label className="block text-[11px] font-semibold text-gray-300">
+                          {lang === 'ar' ? 'شريط التقدم وعلامات اللحظات السفلية' : 'Bottom Retention & Moment Bar'}
+                        </label>
+                        <div className="grid grid-cols-3 gap-1.5">
+                          {(
+                            [
+                              ['markers', lang === 'ar' ? 'مع علامات' : 'Markers'],
+                              ['minimal', lang === 'ar' ? 'بسيط' : 'Minimal'],
+                              ['off', lang === 'ar' ? 'إخفاء' : 'Off'],
+                            ] as const
+                          ).map(([modeId, lbl]) => (
+                            <button
+                              key={modeId}
+                              type="button"
+                              onClick={() => onSettingsChange({ ...settings, retentionBarStyle: modeId })}
+                              className={`py-1.5 px-2 rounded-lg text-[11px] font-semibold cursor-pointer ${
+                                (settings.retentionBarStyle || 'markers') === modeId
+                                  ? 'bg-[#D4A853] text-[#0B0D11]'
+                                  : 'bg-[#0B0D11] border border-white/10 text-gray-300'
+                              }`}
+                            >
+                              {lbl}
+                            </button>
+                          ))}
+                        </div>
+                      </div>
+                    </div>
+                  </div>
+
                   {/* Per-Move Director */}
                   {selectedMove && (
                     <div className="space-y-3.5 rounded-xl bg-[#0B0D11] border border-white/10 p-3.5">
@@ -4012,6 +4250,40 @@ export const VideoStudio: React.FC<VideoStudioProps> = ({
                               className="accent-[#D4A853]"
                             />
                           </label>
+                        </div>
+
+                        <div className="space-y-1">
+                          <label className="block text-[10px] text-gray-400">
+                            {lang === 'ar' ? 'سلو موشن لهذه النقلة' : 'Per-Move Slow-Mo Override'}
+                          </label>
+                          <div className="grid grid-cols-3 gap-1.5">
+                            {(
+                              [
+                                [undefined, lang === 'ar' ? 'تلقائي' : 'Auto'],
+                                [true, lang === 'ar' ? 'تفعيل' : 'Force On'],
+                                [false, lang === 'ar' ? 'تعطيل' : 'Force Off'],
+                              ] as const
+                            ).map(([val, lbl]) => {
+                              const active = currentAnn.slowMo === val;
+                              return (
+                                <button
+                                  key={String(val)}
+                                  type="button"
+                                  onClick={() => {
+                                    updateMoveAnnotation(selectedMove.ply, { slowMo: val });
+                                    jumpPreviewToPly(selectedMove.ply);
+                                  }}
+                                  className={`py-1 rounded text-[11px] font-semibold cursor-pointer ${
+                                    active
+                                      ? 'bg-[#D4A853] text-[#0B0D11]'
+                                      : 'bg-[#12151C] text-gray-300 border border-white/8'
+                                  }`}
+                                >
+                                  {lbl}
+                                </button>
+                              );
+                            })}
+                          </div>
                         </div>
                       </div>
 
@@ -4600,6 +4872,41 @@ export const VideoStudio: React.FC<VideoStudioProps> = ({
                       <Volume2 className="w-3.5 h-3.5" />
                       <span>{lang === 'ar' ? 'تجربة الصوت' : 'Test Sound'}</span>
                     </button>
+                  </div>
+
+                  <div className="space-y-1.5 pt-1">
+                    {(
+                      [
+                        [
+                          'audioCompressorEnabled',
+                          settings.audioCompressorEnabled !== false,
+                          lang === 'ar' ? 'موازن الصوت للبث (Compressor)' : 'Broadcast Audio Compressor',
+                        ],
+                        [
+                          'transitionWhooshEnabled',
+                          settings.transitionWhooshEnabled !== false,
+                          lang === 'ar' ? 'صوت انتقال وزوم ناعم (Whoosh)' : 'Transition & Zoom Whooshes',
+                        ],
+                        [
+                          'checkmateSubBassEnabled',
+                          settings.checkmateSubBassEnabled !== false,
+                          lang === 'ar' ? 'ضربة باس عميقة للكش مات (Sub-Bass)' : 'Checkmate Sub-Bass Drop',
+                        ],
+                      ] as const
+                    ).map(([key, checked, label]) => (
+                      <label
+                        key={key}
+                        className="flex items-center justify-between px-2.5 py-2 rounded-lg bg-[#0B0D11] border border-white/8 text-xs text-gray-200 cursor-pointer"
+                      >
+                        <span>{label}</span>
+                        <input
+                          type="checkbox"
+                          checked={checked}
+                          onChange={(e) => onSettingsChange({ ...settings, [key]: e.target.checked })}
+                          className="accent-[#D4A853]"
+                        />
+                      </label>
+                    ))}
                   </div>
                 </div>
 

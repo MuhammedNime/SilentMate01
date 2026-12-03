@@ -368,6 +368,7 @@ export interface VideoMoveAnnotation {
   hypotheticalCount?: number;
   hypotheticalMovesSan?: string[];
   hypotheticalStepSec?: number;
+  slowMo?: boolean;
 }
 
 export interface PlaylistGameItem {
@@ -488,6 +489,20 @@ export interface VideoSettings {
   youtubeSubscribePrompt?: boolean;
   youtubeSubscribeText?: string;
   showMoveHistoryRibbon?: boolean;
+  // Granular Cinematic Director & Physics FX (all user-controllable)
+  pieceShadowAndLift?: boolean;
+  pieceMotionTrail?: boolean;
+  pieceTrailIntensity?: number;
+  cameraShakeIntensity?: number;
+  impactParticlesEnabled?: boolean;
+  checkmateBannerEnabled?: boolean;
+  dramaticSlowMoEnabled?: boolean;
+  dramaticSlowMoFactor?: number;
+  tacticalMotifCallouts?: boolean;
+  retentionBarStyle?: 'markers' | 'minimal' | 'off';
+  audioCompressorEnabled?: boolean;
+  transitionWhooshEnabled?: boolean;
+  checkmateSubBassEnabled?: boolean;
 }
 
 export interface BrandPreset {

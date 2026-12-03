@@ -93,6 +93,62 @@ function scheduleCheckmateChord(ctx: BaseAudioContext, dest: AudioNode, time: nu
   }
 }
 
+function scheduleCheckmateSubBass(ctx: BaseAudioContext, dest: AudioNode, time: number, volume: number) {
+  const sub = ctx.createOscillator();
+  const gain = ctx.createGain();
+  sub.type = 'sine';
+  sub.frequency.setValueAtTime(95, time);
+  sub.frequency.exponentialRampToValueAtTime(36, time + 0.62);
+
+  gain.gain.setValueAtTime(0.001, time);
+  gain.gain.linearRampToValueAtTime(volume * 0.48, time + 0.018);
+  gain.gain.exponentialRampToValueAtTime(0.001, time + 0.68);
+
+  sub.connect(gain);
+  gain.connect(dest);
+  sub.start(time);
+  sub.stop(time + 0.72);
+}
+
+function scheduleTransitionWhoosh(ctx: BaseAudioContext, dest: AudioNode, time: number, volume: number) {
+  const dur = 0.34;
+  const len = Math.max(128, Math.floor(ctx.sampleRate * dur));
+  const buf = ctx.createBuffer(1, len, ctx.sampleRate);
+  const data = buf.getChannelData(0);
+  let seed = 1337;
+  let b0 = 0;
+  let b1 = 0;
+  for (let i = 0; i < len; i++) {
+    seed = (seed * 1664525 + 1013904223) >>> 0;
+    const white = (seed / 0xffffffff) * 2 - 1;
+    b0 = 0.92 * b0 + white * 0.08;
+    b1 = 0.72 * b1 + b0 * 0.28;
+    const env = Math.sin((i / len) * Math.PI);
+    data[i] = b1 * env;
+  }
+
+  const noise = ctx.createBufferSource();
+  noise.buffer = buf;
+
+  const filter = ctx.createBiquadFilter();
+  filter.type = 'bandpass';
+  filter.Q.setValueAtTime(1.8, time);
+  filter.frequency.setValueAtTime(220, time);
+  filter.frequency.exponentialRampToValueAtTime(1400, time + dur * 0.45);
+  filter.frequency.exponentialRampToValueAtTime(340, time + dur);
+
+  const gain = ctx.createGain();
+  gain.gain.setValueAtTime(0.001, time);
+  gain.gain.linearRampToValueAtTime(volume * 0.28, time + dur * 0.42);
+  gain.gain.exponentialRampToValueAtTime(0.001, time + dur);
+
+  noise.connect(filter);
+  filter.connect(gain);
+  gain.connect(dest);
+  noise.start(time);
+  noise.stop(time + dur + 0.02);
+}
+
 function schedulePromotionShimmer(ctx: BaseAudioContext, dest: AudioNode, time: number, volume: number) {
   const notes = [523.25, 659.25, 783.99, 1046.5];
   notes.forEach((f, idx) => {
@@ -205,11 +261,15 @@ function scheduleMoveSfx(
   dest: AudioNode,
   time: number,
   move: Partial<GameMove>,
-  volume: number
+  volume: number,
+  checkmateSubBassEnabled = true
 ) {
   if (move.isCheckmate) {
     scheduleWoodTap(ctx, dest, time, volume, true);
     scheduleCheckmateChord(ctx, dest, time + 0.05, volume);
+    if (checkmateSubBassEnabled) {
+      scheduleCheckmateSubBass(ctx, dest, time + 0.01, volume);
+    }
     return;
   }
   if (move.isCastleKingside || move.isCastleQueenside) {
@@ -794,7 +854,18 @@ export async function renderGameAudioBuffer(
 
   const master = offline.createGain();
   master.gain.value = 0.9;
-  master.connect(offline.destination);
+  if (settings.audioCompressorEnabled !== false) {
+    const compressor = offline.createDynamicsCompressor();
+    compressor.threshold.setValueAtTime(-14, 0);
+    compressor.knee.setValueAtTime(18, 0);
+    compressor.ratio.setValueAtTime(4, 0);
+    compressor.attack.setValueAtTime(0.005, 0);
+    compressor.release.setValueAtTime(0.16, 0);
+    master.connect(compressor);
+    compressor.connect(offline.destination);
+  } else {
+    master.connect(offline.destination);
+  }
 
   // Decode & schedule AI / Mic / Uploaded voiceover narration clips
   const voiceGainLevel = Math.max(0.1, Math.min(2.0, settings.voiceoverVolume ?? 1.05));
@@ -920,13 +991,26 @@ export async function renderGameAudioBuffer(
   );
 
   if (settings.soundEffects && settings.sfxVolume > 0.01) {
+    const whooshOn = settings.transitionWhooshEnabled !== false;
+    const subBassOn = settings.checkmateSubBassEnabled !== false;
+
     if (timeline.hookEnd > 0) {
       scheduleChapterChime(offline, master, 0.08, settings.sfxVolume * 0.9);
+      if (whooshOn && timeline.hookEnd > 0.16 && timeline.hookEnd < timeline.totalDuration - 0.35) {
+        scheduleTransitionWhoosh(offline, master, Math.max(0.01, timeline.hookEnd - 0.14), settings.sfxVolume * 0.85);
+      }
+    }
+
+    if (whooshOn && timeline.introEnd - timeline.hookEnd > 0.25 && timeline.introEnd < timeline.totalDuration - 0.35) {
+      scheduleTransitionWhoosh(offline, master, Math.max(0.01, timeline.introEnd - 0.16), settings.sfxVolume * 0.85);
     }
 
     for (const tr of timeline.chapterTransitions) {
       if (tr.startSec + 0.1 < timeline.totalDuration) {
         scheduleChapterChime(offline, master, tr.startSec + 0.08, settings.sfxVolume * 0.85);
+        if (whooshOn) {
+          scheduleTransitionWhoosh(offline, master, Math.max(0.01, tr.startSec + 0.02), settings.sfxVolume * 0.9);
+        }
       }
     }
 
@@ -949,9 +1033,20 @@ export async function renderGameAudioBuffer(
         }
       }
 
+      if (
+        whooshOn &&
+        (slot.isSlowMo ||
+          (settings.autoCameraZoom &&
+            (move.classification === 'brilliant' || move.classification === 'blunder' || move.isCheckmate))) &&
+        slot.moveBeginSec > 0.12 &&
+        slot.moveBeginSec < timeline.totalDuration - 0.3
+      ) {
+        scheduleTransitionWhoosh(offline, master, Math.max(0.02, slot.moveBeginSec - 0.06), settings.sfxVolume * 0.65);
+      }
+
       const glideDuration = Math.max(0.06, slot.glideEndSec - slot.moveBeginSec);
       const landTime = Math.min(timeline.totalDuration - 0.08, slot.moveBeginSec + glideDuration * 0.92);
-      scheduleMoveSfx(offline, master, landTime, move, settings.sfxVolume);
+      scheduleMoveSfx(offline, master, landTime, move, settings.sfxVolume, subBassOn);
 
       if (slot.hypotheticalReplay?.steps && slot.hypotheticalReplay.steps.length > 0) {
         for (const step of slot.hypotheticalReplay.steps) {
