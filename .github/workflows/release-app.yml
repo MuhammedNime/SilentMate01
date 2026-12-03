@@ -98,7 +98,8 @@ jobs:
         run: |
           set +o pipefail
           yes | sdkmanager --sdk_root="$ANDROID_HOME" --licenses >/dev/null 2>&1 || true
-          sdkmanager --sdk_root="$ANDROID_HOME" "platform-tools" "platforms;android-37" "build-tools;37.0.0" || \
+          sdkmanager --sdk_root="$ANDROID_HOME" "platform-tools" "platforms;android-37" "platforms;android-36" "build-tools;36.0.0" || \
+            sdkmanager --sdk_root="$ANDROID_HOME" "platform-tools" "platforms;android-37.0" "platforms;android-36" "build-tools;36.0.0" || \
             sdkmanager --sdk_root="$ANDROID_HOME" "platform-tools" "platforms;android-36" "build-tools;36.0.0"
 
       - name: Initialize & Sync Capacitor Android
@@ -108,7 +109,9 @@ jobs:
           fi
           npx cap sync android
 
-      - name: Apply SilentMate Native Android Theme & Safe Area Insets
+      - name: Apply SilentMate Native Android Theme & Release Config
+        env:
+          BUILD_RUN_NUMBER: ${{ github.run_number }}
         run: |
           mkdir -p android/app/src/main/res/values
           mkdir -p android/app/src/main/res/drawable
@@ -376,6 +379,29 @@ jobs:
             sed -i 's|<uses-permission android:name="android.permission.INTERNET" />|<uses-permission android:name="android.permission.INTERNET" />\n    <uses-permission android:name="android.permission.RECORD_AUDIO" />|' android/app/src/main/AndroidManifest.xml
           fi
 
+          # Ensure targetSdkVersion is explicitly set to stable API 36, versionCode increments on every build,
+          # and release R8 minification does not strip Capacitor plugins.
+          node -e '
+            const fs = require("fs");
+            const runNum = Math.max(1, parseInt(process.env.BUILD_RUN_NUMBER || "1", 10));
+            const gradlePath = "android/app/build.gradle";
+            let gradle = fs.readFileSync(gradlePath, "utf8");
+            if (!/targetSdk(Version)?\s/.test(gradle)) {
+              gradle = gradle.replace(/minSdkVersion\s+[^\n]+/, "$&\n        targetSdkVersion 36");
+            }
+            gradle = gradle.replace(/versionCode\s+\d+/, "versionCode " + (100 + runNum));
+            gradle = gradle.replace(/versionName\s+"[^"]+"/, "versionName \"1.0." + runNum + "\"");
+            gradle = gradle.replace(/minifyEnabled\s+true/, "minifyEnabled false");
+            fs.writeFileSync(gradlePath, gradle, "utf8");
+
+            const varsPath = "android/variables.gradle";
+            if (fs.existsSync(varsPath)) {
+              let vars = fs.readFileSync(varsPath, "utf8");
+              vars = vars.replace(/targetSdkVersion\s*=\s*\d+/, "targetSdkVersion = 36");
+              fs.writeFileSync(varsPath, vars, "utf8");
+            }
+          '
+
           for dir in mipmap-mdpi mipmap-hdpi mipmap-xhdpi mipmap-xxhdpi mipmap-xxxhdpi; do
             mkdir -p "android/app/src/main/res/$dir"
             cp public/pwa-512x512.png "android/app/src/main/res/$dir/ic_launcher.png"
@@ -384,16 +410,77 @@ jobs:
           done
           cp public/pwa-512x512.png android/app/src/main/res/drawable/splash.png
 
-      - name: Build Android APK
+      - name: Restore Persistent Release Keystore Cache
+        uses: actions/cache@v4
+        with:
+          path: ~/.android/silentmate-release.keystore
+          key: silentmate-android-release-keystore-v1
+
+      - name: Ensure Consistent Release Signing Keystore
+        env:
+          ANDROID_KEYSTORE_BASE64: ${{ secrets.ANDROID_KEYSTORE_BASE64 }}
+          ANDROID_KEYSTORE_PASS: ${{ secrets.ANDROID_KEYSTORE_PASS }}
+          ANDROID_KEY_ALIAS: ${{ secrets.ANDROID_KEY_ALIAS }}
+          ANDROID_KEY_PASS: ${{ secrets.ANDROID_KEY_PASS }}
+        run: |
+          mkdir -p ~/.android
+          KEYSTORE_PATH="$HOME/.android/silentmate-release.keystore"
+          if [ -n "$ANDROID_KEYSTORE_BASE64" ]; then
+            echo "$ANDROID_KEYSTORE_BASE64" | base64 -d > "$KEYSTORE_PATH"
+            echo "KEYSTORE_PASS=${ANDROID_KEYSTORE_PASS:-silentmate123}" >> "$GITHUB_ENV"
+            echo "KEY_ALIAS=${ANDROID_KEY_ALIAS:-silentmate}" >> "$GITHUB_ENV"
+            echo "KEY_PASS=${ANDROID_KEY_PASS:-silentmate123}" >> "$GITHUB_ENV"
+          else
+            if [ ! -f "$KEYSTORE_PATH" ]; then
+              keytool -genkeypair -v \
+                -storetype PKCS12 \
+                -keystore "$KEYSTORE_PATH" \
+                -alias silentmate \
+                -keyalg RSA \
+                -keysize 2048 \
+                -validity 10000 \
+                -storepass silentmate-release-key \
+                -keypass silentmate-release-key \
+                -dname "CN=SilentMate Studio, OU=Mobile, O=SilentMate, L=Global, S=Global, C=US"
+            fi
+            echo "KEYSTORE_PASS=silentmate-release-key" >> "$GITHUB_ENV"
+            echo "KEY_ALIAS=silentmate" >> "$GITHUB_ENV"
+            echo "KEY_PASS=silentmate-release-key" >> "$GITHUB_ENV"
+          fi
+          echo "KEYSTORE_PATH=$KEYSTORE_PATH" >> "$GITHUB_ENV"
+
+      - name: Build, Zipalign & Sign Release APK
         run: |
           cd android
           chmod +x gradlew
-          ./gradlew assembleDebug --no-daemon
+          ./gradlew assembleRelease --no-daemon
+          cd ..
 
-      - name: Prepare Release Artifacts
+          mkdir -p release-artifacts
+          UNSIGNED_APK="android/app/build/outputs/apk/release/app-release-unsigned.apk"
+          if [ ! -f "$UNSIGNED_APK" ]; then
+            UNSIGNED_APK="$(find android/app/build/outputs/apk/release -name '*.apk' | head -n 1)"
+          fi
+
+          BUILD_TOOLS_DIR="$(find "$ANDROID_HOME/build-tools" -maxdepth 1 -mindepth 1 -type d | sort -V | tail -n 1)"
+          "$BUILD_TOOLS_DIR/zipalign" -p -f 4 "$UNSIGNED_APK" release-artifacts/SilentMate-aligned.apk
+          "$BUILD_TOOLS_DIR/apksigner" sign \
+            --ks "$KEYSTORE_PATH" \
+            --ks-key-alias "$KEY_ALIAS" \
+            --ks-pass "pass:$KEYSTORE_PASS" \
+            --key-pass "pass:$KEY_PASS" \
+            --v1-signing-enabled true \
+            --v2-signing-enabled true \
+            --v3-signing-enabled true \
+            --out release-artifacts/SilentMate-Android.apk \
+            release-artifacts/SilentMate-aligned.apk
+          rm -f release-artifacts/SilentMate-aligned.apk
+
+          "$BUILD_TOOLS_DIR/apksigner" verify --verbose --print-certs release-artifacts/SilentMate-Android.apk
+
+      - name: Prepare Web Release Artifact
         run: |
           mkdir -p release-artifacts
-          cp android/app/build/outputs/apk/debug/app-debug.apk release-artifacts/SilentMate-Android.apk
           (cd dist && zip -r ../release-artifacts/SilentMate-Web-App.zip .)
 
       - name: Upload Build Artifacts
@@ -420,8 +507,10 @@ jobs:
           name: SilentMate ${{ steps.tag_step.outputs.tag }}
           body: |
             Automated **SilentMate** Chess Video Studio build:
-            - **SilentMate-Android.apk** — Ready to install on Android devices.
+            - **SilentMate-Android.apk** — Signed Release APK (`v1`/`v2`/`v3`), ready to install on Android 8.0+.
             - **SilentMate-Web-App.zip** — Standalone PWA production build.
+
+            > Note: If upgrading from an older debug-signed build, uninstall the old app once before installing this release build.
           files: |
             release-artifacts/SilentMate-Android.apk
             release-artifacts/SilentMate-Web-App.zip
