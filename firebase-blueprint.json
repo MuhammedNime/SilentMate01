@@ -1,0 +1,333 @@
+{
+  "entities": {
+    "UserProfile": {
+      "title": "UserProfile",
+      "description": "Authenticated studio user profile and auto-sync preferences.",
+      "type": "object",
+      "properties": {
+        "uid": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "email": {
+          "type": "string",
+          "format": "email",
+          "maxLength": 200
+        },
+        "displayName": {
+          "type": "string",
+          "maxLength": 120
+        },
+        "photoURL": {
+          "type": "string",
+          "maxLength": 500
+        },
+        "autoSyncOnBoot": {
+          "type": "boolean"
+        },
+        "lastSyncAt": {
+          "type": "string",
+          "format": "date-time"
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time"
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time"
+        }
+      },
+      "required": ["uid", "email", "displayName", "autoSyncOnBoot", "createdAt", "updatedAt"]
+    },
+    "SavedChessGame": {
+      "title": "SavedChessGame",
+      "description": "Cloud-synced chess game record with player ratings, opening metadata, and PGN.",
+      "type": "object",
+      "properties": {
+        "id": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "userId": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "title": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 220
+        },
+        "white": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 100
+        },
+        "black": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 100
+        },
+        "whiteElo": {
+          "type": "integer"
+        },
+        "blackElo": {
+          "type": "integer"
+        },
+        "avgElo": {
+          "type": "integer"
+        },
+        "event": {
+          "type": "string",
+          "maxLength": 160
+        },
+        "date": {
+          "type": "string",
+          "maxLength": 32
+        },
+        "year": {
+          "type": "integer"
+        },
+        "result": {
+          "type": "string",
+          "enum": ["1-0", "0-1", "1/2-1/2", "*"]
+        },
+        "eco": {
+          "type": "string",
+          "maxLength": 16
+        },
+        "opening": {
+          "type": "string",
+          "maxLength": 160
+        },
+        "source": {
+          "type": "string",
+          "enum": ["lichess_broadcast", "lichess_player", "chesscom_player", "masters_db", "manual", "bot_arena"]
+        },
+        "era": {
+          "type": "string",
+          "enum": ["modern", "classic"]
+        },
+        "totalPlies": {
+          "type": "integer"
+        },
+        "pgn": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 40000
+        },
+        "tags": {
+          "type": "array",
+          "description": "Up to 10 short classification tags."
+        },
+        "searchTokens": {
+          "type": "array",
+          "description": "Up to 10 normalized search tokens."
+        },
+        "externalUrl": {
+          "type": "string",
+          "maxLength": 300
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time"
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time"
+        }
+      },
+      "required": [
+        "id",
+        "userId",
+        "title",
+        "white",
+        "black",
+        "whiteElo",
+        "blackElo",
+        "avgElo",
+        "event",
+        "date",
+        "year",
+        "result",
+        "eco",
+        "opening",
+        "source",
+        "era",
+        "totalPlies",
+        "pgn",
+        "tags",
+        "searchTokens",
+        "createdAt",
+        "updatedAt"
+      ]
+    },
+    "PlayerWatchlist": {
+      "title": "PlayerWatchlist",
+      "description": "Tracked Grandmaster or player account for automatic live game and rating sync.",
+      "type": "object",
+      "properties": {
+        "id": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "userId": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "platform": {
+          "type": "string",
+          "enum": ["lichess", "chesscom"]
+        },
+        "username": {
+          "type": "string",
+          "minLength": 2,
+          "maxLength": 60,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "displayName": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 100
+        },
+        "latestRating": {
+          "type": "integer"
+        },
+        "avatarUrl": {
+          "type": "string",
+          "maxLength": 500
+        },
+        "autoSync": {
+          "type": "boolean"
+        },
+        "lastSyncedAt": {
+          "type": "string",
+          "format": "date-time"
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time"
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time"
+        }
+      },
+      "required": [
+        "id",
+        "userId",
+        "platform",
+        "username",
+        "displayName",
+        "latestRating",
+        "autoSync",
+        "createdAt",
+        "updatedAt"
+      ]
+    },
+    "SyncedPlayerProfile": {
+      "title": "SyncedPlayerProfile",
+      "description": "Synced chess player rating snapshot across time controls.",
+      "type": "object",
+      "properties": {
+        "id": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "userId": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "name": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 100
+        },
+        "platform": {
+          "type": "string",
+          "enum": ["lichess", "chesscom", "fide"]
+        },
+        "username": {
+          "type": "string",
+          "maxLength": 60
+        },
+        "title": {
+          "type": "string",
+          "maxLength": 16
+        },
+        "blitzRating": {
+          "type": "integer"
+        },
+        "rapidRating": {
+          "type": "integer"
+        },
+        "bulletRating": {
+          "type": "integer"
+        },
+        "classicalRating": {
+          "type": "integer"
+        },
+        "fideRating": {
+          "type": "integer"
+        },
+        "avatarUrl": {
+          "type": "string",
+          "maxLength": 500
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time"
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time"
+        }
+      },
+      "required": [
+        "id",
+        "userId",
+        "name",
+        "platform",
+        "blitzRating",
+        "rapidRating",
+        "bulletRating",
+        "classicalRating",
+        "fideRating",
+        "createdAt",
+        "updatedAt"
+      ]
+    }
+  },
+  "firestore": {
+    "/users/{userId}": {
+      "schema": { "$ref": "#/entities/UserProfile" },
+      "description": "Private user profile and cloud auto-sync settings."
+    },
+    "/users/{userId}/savedGames/{gameId}": {
+      "schema": { "$ref": "#/entities/SavedChessGame" },
+      "description": "Cloud-synced library of chess games with ELO ratings and PGN."
+    },
+    "/users/{userId}/watchlists/{watchId}": {
+      "schema": { "$ref": "#/entities/PlayerWatchlist" },
+      "description": "Tracked Grandmaster and player accounts for live game sync."
+    },
+    "/users/{userId}/playerProfiles/{playerId}": {
+      "schema": { "$ref": "#/entities/SyncedPlayerProfile" },
+      "description": "Synced player ELO ratings and portrait snapshots."
+    }
+  }
+}

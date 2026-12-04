@@ -1,16 +1,20 @@
 import React, { useEffect, useRef, useState } from 'react';
 import {
+  Bell,
   Clapperboard,
   Cpu,
   FileUp,
   Film,
+  Flame,
   FolderKanban,
   Globe,
   Home,
   LayoutGrid,
   LayoutTemplate,
   Menu,
+  RefreshCw,
   Settings,
+  Sparkles,
   Swords,
   Wrench,
   X,
@@ -53,17 +57,85 @@ import {
   saveGameToLibrary,
   saveProject,
 } from './services/storageService';
+import { onAuthStateChanged, type User } from 'firebase/auth';
+import { auth, signInWithGoogle, signOutUser } from './firebase';
+import {
+  DEFAULT_GM_WATCHLIST,
+  fetchRecentFinishedMatches,
+  syncWatchlistPlayers,
+} from './services/chessDiscoveryService';
+import {
+  detectNewMatchAlerts,
+  dispatchOsMatchNotification,
+  loadStoredAlerts,
+  registerBackgroundRadarLifecycle,
+  registerNativeNotificationTapHandler,
+  saveStoredAlerts,
+  syncBackgroundRadarSchedule,
+} from './services/matchRadarService';
+import {
+  deleteCloudGame,
+  deleteWatchlistItem,
+  ensureUserProfile,
+  saveDiscoveredGameToCloud,
+  saveGameToCloud,
+  subscribeCloudGames,
+  subscribePlayerProfiles,
+  subscribeWatchlist,
+  updateUserSyncSettings,
+  upsertPlayerProfile,
+  upsertWatchlistItem,
+} from './services/cloudDbService';
 import type {
   AppSettings,
+  DiscoveredGameResult,
+  MatchAlertItem,
   NavSection,
   ParsedGame,
+  PlayerWatchlistItem,
   SavedGame,
+  SyncedPlayerProfile,
   VideoProject,
   VideoSettings,
   VideoTemplateId,
 } from './types/chess';
 
 const INITIAL_PARSED = parsePgnOrFen(CURATED_GAMES[0].pgn).game!;
+
+class AppErrorBoundary extends React.Component<
+  { children: React.ReactNode },
+  { hasError: boolean; message: string }
+> {
+  constructor(props: { children: React.ReactNode }) {
+    super(props);
+    this.state = { hasError: false, message: '' };
+  }
+
+  static getDerivedStateFromError(error: Error) {
+    return { hasError: true, message: error.message || 'Unexpected application error.' };
+  }
+
+  render() {
+    if (this.state.hasError) {
+      return (
+        <div className="min-h-screen bg-[#0B0D11] text-white flex items-center justify-center p-6">
+          <div className="max-w-md w-full rounded-2xl border border-red-500/30 bg-[#12151C] p-6 space-y-4 text-center">
+            <h2 className="text-lg font-bold text-red-400">Something went wrong</h2>
+            <p className="text-xs text-gray-300 break-words">{this.state.message}</p>
+            <button
+              type="button"
+              onClick={() => this.setState({ hasError: false, message: '' })}
+              className="px-4 py-2 rounded-lg bg-[#D4A853] text-[#0B0D11] text-xs font-bold cursor-pointer"
+            >
+              Reload Studio View
+            </button>
+          </div>
+        </div>
+      );
+    }
+    return this.props.children;
+  }
+}
 
 export default function App() {
   const [nav, setNav] = useState<NavSection>('dashboard');
@@ -86,11 +158,35 @@ export default function App() {
 
   const [projects, setProjects] = useState<VideoProject[]>([]);
   const [savedGames, setSavedGames] = useState<SavedGame[]>([]);
+  const [cloudGames, setCloudGames] = useState<SavedGame[]>([]);
+  const [cloudUser, setCloudUser] = useState<User | null>(null);
+  const [watchlist, setWatchlist] = useState<PlayerWatchlistItem[]>([]);
+  const [playerProfiles, setPlayerProfiles] = useState<SyncedPlayerProfile[]>([]);
+  const [cloudSyncing, setCloudSyncing] = useState(false);
+  const [settingsLoaded, setSettingsLoaded] = useState(false);
+
   const [previewProject, setPreviewProject] = useState<VideoProject | null>(null);
   const [botCustomStartFen, setBotCustomStartFen] = useState<string | null>(null);
   const [navHistory, setNavHistory] = useState<NavSection[]>([]);
   const [exitToast, setExitToast] = useState(false);
   const lastBackPressRef = useRef<number>(0);
+  const bootSyncedUidRef = useRef<string | null>(null);
+
+  // Match Radar & Notifications state
+  const [recentFinishedGames, setRecentFinishedGames] = useState<DiscoveredGameResult[]>([]);
+  const [radarAlerts, setRadarAlerts] = useState<MatchAlertItem[]>(() => loadStoredAlerts());
+  const [radarBellOpen, setRadarBellOpen] = useState(false);
+  const [activeBannerAlert, setActiveBannerAlert] = useState<MatchAlertItem | null>(null);
+  const [radarLoading, setRadarLoading] = useState(false);
+  const [autoRecapSignal, setAutoRecapSignal] = useState(0);
+
+  const latestAppSettingsRef = useRef(appSettings);
+  latestAppSettingsRef.current = appSettings;
+  const latestWatchlistRef = useRef(watchlist);
+  latestWatchlistRef.current = watchlist;
+  const latestRadarAlertsRef = useRef(radarAlerts);
+  latestRadarAlertsRef.current = radarAlerts;
+  const bootRadarScannedRef = useRef(false);
 
   const lang = appSettings.language;
   const t = TRANSLATIONS[lang];
@@ -98,26 +194,81 @@ export default function App() {
   // Hydrate IndexedDB & initialize native Android shell on boot
   useEffect(() => {
     initAndroidShell().catch(() => {});
-    loadAppSettings().then((loaded) => {
-      setAppSettings(loaded);
-      setVideoSettings((prev) => ({
-        ...prev,
-        ...(loaded.defaultChannelWatermark?.trim()
-          ? { channelWatermark: loaded.defaultChannelWatermark.trim() }
-          : {}),
-        ...(loaded.defaultYoutubeSubscribePrompt !== undefined
-          ? { youtubeSubscribePrompt: loaded.defaultYoutubeSubscribePrompt }
-          : {}),
-        ...(loaded.defaultYoutubeSubscribeText?.trim()
-          ? { youtubeSubscribeText: loaded.defaultYoutubeSubscribeText.trim() }
-          : {}),
-        ...(loaded.defaultShowMoveHistoryRibbon !== undefined
-          ? { showMoveHistoryRibbon: loaded.defaultShowMoveHistoryRibbon }
-          : {}),
-      }));
-    });
+    loadAppSettings()
+      .then((loaded) => {
+        setAppSettings(loaded);
+        setVideoSettings((prev) => ({
+          ...prev,
+          ...(loaded.defaultChannelWatermark?.trim()
+            ? { channelWatermark: loaded.defaultChannelWatermark.trim() }
+            : {}),
+          ...(loaded.defaultYoutubeSubscribePrompt !== undefined
+            ? { youtubeSubscribePrompt: loaded.defaultYoutubeSubscribePrompt }
+            : {}),
+          ...(loaded.defaultYoutubeSubscribeText?.trim()
+            ? { youtubeSubscribeText: loaded.defaultYoutubeSubscribeText.trim() }
+            : {}),
+          ...(loaded.defaultShowMoveHistoryRibbon !== undefined
+            ? { showMoveHistoryRibbon: loaded.defaultShowMoveHistoryRibbon }
+            : {}),
+        }));
+      })
+      .finally(() => setSettingsLoaded(true));
     getAllProjects().then((list) => setProjects(list));
     getAllSavedGames().then((list) => setSavedGames(list));
+  }, []);
+
+  // Firebase Auth listener + real-time Firestore subscriptions
+  useEffect(() => {
+    let unsubGames: (() => void) | null = null;
+    let unsubWatch: (() => void) | null = null;
+    let unsubProfiles: (() => void) | null = null;
+
+    const unsubAuth = onAuthStateChanged(auth, async (user) => {
+      unsubGames?.();
+      unsubWatch?.();
+      unsubProfiles?.();
+      unsubGames = null;
+      unsubWatch = null;
+      unsubProfiles = null;
+
+      setCloudUser(user);
+      if (!user) {
+        setCloudGames([]);
+        setWatchlist([]);
+        setPlayerProfiles([]);
+        bootSyncedUidRef.current = null;
+        return;
+      }
+
+      try {
+        await ensureUserProfile(user, appSettings.autoCloudSyncOnBoot !== false);
+        unsubGames = subscribeCloudGames(
+          user.uid,
+          (items) => setCloudGames(items),
+          (err) => console.error('Cloud games sync error:', err.message)
+        );
+        unsubWatch = subscribeWatchlist(
+          user.uid,
+          (items) => setWatchlist(items),
+          (err) => console.error('Cloud watchlist sync error:', err.message)
+        );
+        unsubProfiles = subscribePlayerProfiles(
+          user.uid,
+          (items) => setPlayerProfiles(items),
+          (err) => console.error('Cloud player profiles sync error:', err.message)
+        );
+      } catch (err) {
+        console.error('Failed to initialize Firebase user session:', err);
+      }
+    });
+
+    return () => {
+      unsubAuth();
+      unsubGames?.();
+      unsubWatch?.();
+      unsubProfiles?.();
+    };
   }, []);
 
   // Sync haptics preference globally
@@ -167,7 +318,128 @@ export default function App() {
   const handleUpdateAppSettings = (next: AppSettings) => {
     setAppSettings(next);
     saveAppSettings(next).catch(() => {});
+    if (cloudUser && next.autoCloudSyncOnBoot !== appSettings.autoCloudSyncOnBoot) {
+      updateUserSyncSettings(cloudUser.uid, {
+        autoSyncOnBoot: next.autoCloudSyncOnBoot !== false,
+      }).catch(() => {});
+    }
   };
+
+  const mergedSavedGames = React.useMemo(() => {
+    const map = new Map<string, SavedGame>();
+    for (const local of savedGames) {
+      map.set(local.id, local);
+    }
+    for (const cloud of cloudGames) {
+      map.set(cloud.id, { ...cloud, syncedToCloud: true });
+    }
+    return Array.from(map.values()).sort((a, b) => b.updatedAt - a.updatedAt);
+  }, [savedGames, cloudGames]);
+
+  const savedGameIdSet = React.useMemo(
+    () => new Set(mergedSavedGames.map((g) => g.id)),
+    [mergedSavedGames]
+  );
+
+  const handleSyncWatchlistAndLive = async (limitSaveCount = 6) => {
+    setCloudSyncing(true);
+    try {
+      const targetAccounts =
+        watchlist.length > 0
+          ? watchlist.map((w) => ({
+              platform: w.platform,
+              username: w.username,
+              displayName: w.displayName,
+            }))
+          : DEFAULT_GM_WATCHLIST.slice(0, 5);
+
+      const synced = await syncWatchlistPlayers(
+        targetAccounts.map((a) => ({ platform: a.platform, username: a.username })),
+        3
+      );
+
+      if (cloudUser) {
+        await Promise.allSettled(
+          synced.profiles.map((prof) => upsertPlayerProfile(cloudUser.uid, prof))
+        );
+        if (watchlist.length === 0) {
+          await Promise.allSettled(
+            targetAccounts.map((acc) => {
+              const matched = synced.profiles.find(
+                (p) =>
+                  p.platform === acc.platform &&
+                  (p.username || '').toLowerCase() === acc.username.toLowerCase()
+              );
+              const bestRating = Math.max(
+                matched?.blitzRating || 0,
+                matched?.rapidRating || 0,
+                matched?.fideRating || 0
+              );
+              return upsertWatchlistItem(cloudUser.uid, {
+                platform: acc.platform,
+                username: acc.username,
+                displayName: matched?.name || acc.displayName,
+                latestRating: bestRating,
+                avatarUrl: matched?.avatarUrl,
+                autoSync: true,
+                markSyncedNow: true,
+              });
+            })
+          );
+        } else {
+          await Promise.allSettled(
+            watchlist.map((w) => {
+              const matched = synced.profiles.find(
+                (p) =>
+                  p.platform === w.platform &&
+                  (p.username || '').toLowerCase() === w.username.toLowerCase()
+              );
+              if (!matched) return Promise.resolve();
+              const bestRating = Math.max(
+                matched.blitzRating || 0,
+                matched.rapidRating || 0,
+                matched.fideRating || 0
+              );
+              return upsertWatchlistItem(cloudUser.uid, {
+                platform: w.platform,
+                username: w.username,
+                displayName: matched.name || w.displayName,
+                latestRating: bestRating,
+                avatarUrl: matched.avatarUrl,
+                autoSync: w.autoSync,
+                markSyncedNow: true,
+              });
+            })
+          );
+        }
+
+        // Save top newest games to cloud & local IndexedDB
+        const newGames = synced.games.filter((g) => !savedGameIdSet.has(g.id)).slice(0, limitSaveCount);
+        for (const dg of newGames) {
+          const saved = await saveDiscoveredGameToCloud(cloudUser.uid, dg);
+          if (saved) {
+            await saveGameToLibrary(saved);
+          }
+        }
+        if (newGames.length > 0) {
+          setSavedGames(await getAllSavedGames());
+        }
+        await updateUserSyncSettings(cloudUser.uid, { markSyncedNow: true });
+      }
+      return synced;
+    } finally {
+      setCloudSyncing(false);
+    }
+  };
+
+  // Automatic cloud sync once per signed-in session if enabled
+  useEffect(() => {
+    if (!settingsLoaded || !cloudUser) return;
+    if (appSettings.autoCloudSyncOnBoot === false) return;
+    if (bootSyncedUidRef.current === cloudUser.uid) return;
+    bootSyncedUidRef.current = cloudUser.uid;
+    handleSyncWatchlistAndLive(4).catch(() => {});
+  }, [settingsLoaded, cloudUser, appSettings.autoCloudSyncOnBoot]);
 
   const applyGameToStudio = (game: ParsedGame, templateId?: VideoTemplateId) => {
     const isDifferentGame = game.id !== activeGame.id;
@@ -206,6 +478,138 @@ export default function App() {
     });
     setNav('studio');
   };
+
+  const markAlertSeen = (alertId?: string) => {
+    if (!alertId) return;
+    setRadarAlerts((prev) => {
+      const next = prev.map((a) => (a.id === alertId ? { ...a, seen: true } : a));
+      saveStoredAlerts(next);
+      return next;
+    });
+  };
+
+  const markAllAlertsSeen = () => {
+    setRadarAlerts((prev) => {
+      const next = prev.map((a) => ({ ...a, seen: true }));
+      saveStoredAlerts(next);
+      return next;
+    });
+  };
+
+  const handleLaunch1ClickRecap = (
+    discovered: DiscoveredGameResult,
+    opts?: { alertId?: string }
+  ) => {
+    const parsed = parsePgnOrFen(discovered.pgn);
+    if (!parsed.game) return;
+    applyGameToStudio(parsed.game);
+    setAutoRecapSignal((s) => s + 1);
+    markAlertSeen(opts?.alertId || `alert_${discovered.id}`);
+    setActiveBannerAlert(null);
+    setRadarBellOpen(false);
+  };
+
+  const runMatchRadarScan = async (opts?: { suppressFirstRunOsPopups?: boolean }) => {
+    if (radarLoading) return;
+    setRadarLoading(true);
+    try {
+      const curSettings = latestAppSettingsRef.current;
+      const curLang = curSettings.language;
+      const curWatchlist = latestWatchlistRef.current;
+      const watchAccounts =
+        curWatchlist.length > 0
+          ? curWatchlist.map((w) => ({ platform: w.platform, username: w.username }))
+          : DEFAULT_GM_WATCHLIST.slice(0, 4).map((d) => ({
+              platform: d.platform,
+              username: d.username,
+            }));
+
+      const finished = await fetchRecentFinishedMatches({
+        watchlist: watchAccounts,
+        minElo: curSettings.matchAlertsMinElo ?? 2550,
+        lang: curLang,
+      });
+
+      if (finished.length > 0) {
+        setRecentFinishedGames(finished);
+      }
+
+      const detected = detectNewMatchAlerts(
+        finished,
+        curSettings,
+        latestRadarAlertsRef.current,
+        curLang,
+        { suppressFirstRunOsPopups: opts?.suppressFirstRunOsPopups }
+      );
+
+      setRadarAlerts(detected.mergedAlerts);
+
+      for (const a of detected.shouldNotifyOs) {
+        await dispatchOsMatchNotification(a, curLang, (tappedAlert) => {
+          handleLaunch1ClickRecap(tappedAlert.game, { alertId: tappedAlert.id });
+        });
+      }
+
+      if (
+        detected.newAlerts.length > 0 &&
+        !opts?.suppressFirstRunOsPopups &&
+        curSettings.matchAlertsEnabled !== false
+      ) {
+        setActiveBannerAlert(detected.newAlerts[0]);
+      }
+    } catch {
+      // Ignore offline/network errors cleanly
+    } finally {
+      setRadarLoading(false);
+    }
+  };
+
+  // Match Radar initial scan + background polling + resume catch-up + PWA/Android schedule
+  useEffect(() => {
+    if (!settingsLoaded) return;
+    if (!bootRadarScannedRef.current) {
+      bootRadarScannedRef.current = true;
+      runMatchRadarScan({ suppressFirstRunOsPopups: true }).catch(() => {});
+    }
+    const bgEnabled =
+      appSettings.matchAlertsEnabled !== false &&
+      appSettings.backgroundRadarSyncEnabled !== false;
+    syncBackgroundRadarSchedule(bgEnabled, appSettings.language).catch(() => {});
+
+    if (appSettings.matchAlertsEnabled === false) return;
+    const intervalMs = Math.max(1, appSettings.matchRadarIntervalMin ?? 2) * 60_000;
+    const timer = setInterval(() => {
+      runMatchRadarScan({ suppressFirstRunOsPopups: false }).catch(() => {});
+    }, intervalMs);
+
+    const stopLifecycle =
+      appSettings.backgroundRadarSyncEnabled !== false
+        ? registerBackgroundRadarLifecycle(() => {
+            runMatchRadarScan({ suppressFirstRunOsPopups: false }).catch(() => {});
+          })
+        : () => {};
+
+    return () => {
+      clearInterval(timer);
+      stopLifecycle();
+    };
+  }, [
+    settingsLoaded,
+    appSettings.matchAlertsEnabled,
+    appSettings.matchRadarIntervalMin,
+    appSettings.backgroundRadarSyncEnabled,
+    appSettings.language,
+  ]);
+
+  // Native Android notification tap listener -> jump directly into 1-Click Recap
+  useEffect(() => {
+    return registerNativeNotificationTapHandler((alertId) => {
+      const found = latestRadarAlertsRef.current.find((a) => a.id === alertId);
+      if (found) {
+        handleLaunch1ClickRecap(found.game, { alertId: found.id });
+      }
+    });
+  }, []);
 
   const applyPlaylistToStudio = (games: ParsedGame[], seriesTitle?: string) => {
     if (games.length === 0) return;
@@ -248,6 +652,14 @@ export default function App() {
   };
 
   const handleSaveGame = async (game: ParsedGame) => {
+    const wElo = parseInt(game.headers.WhiteElo, 10) || undefined;
+    const bElo = parseInt(game.headers.BlackElo, 10) || undefined;
+    const avgElo =
+      wElo && bElo ? Math.round((wElo + bElo) / 2) : wElo || bElo || undefined;
+    const yearMatch = (game.headers.Date || '').match(/(\d{4})/);
+    const year = yearMatch ? parseInt(yearMatch[1], 10) : undefined;
+    const era = year !== undefined ? (year >= 2015 ? 'modern' : 'classic') : undefined;
+
     const entry: SavedGame = {
       id: game.id,
       title: game.title,
@@ -255,10 +667,123 @@ export default function App() {
       updatedAt: Date.now(),
       game,
       tags: [game.eco, game.result],
+      whiteElo: wElo,
+      blackElo: bElo,
+      avgElo,
+      year,
+      era,
+      source: 'manual',
+      syncedToCloud: Boolean(cloudUser),
     };
     await saveGameToLibrary(entry);
+    if (cloudUser) {
+      await saveGameToCloud(cloudUser.uid, game, {
+        source: 'manual',
+        era,
+        tags: entry.tags,
+      }).catch(() => {});
+    }
     const list = await getAllSavedGames();
     setSavedGames(list);
+  };
+
+  const handleSaveDiscoveredGame = async (item: DiscoveredGameResult) => {
+    const parsed = parsePgnOrFen(item.pgn);
+    if (!parsed.game) return;
+    const game: ParsedGame = {
+      ...parsed.game,
+      id: item.id,
+      title: item.title || parsed.game.title,
+    };
+    const entry: SavedGame = {
+      id: game.id,
+      title: game.title,
+      createdAt: Date.now(),
+      updatedAt: Date.now(),
+      game,
+      tags: item.tags,
+      whiteElo: item.whiteElo,
+      blackElo: item.blackElo,
+      avgElo: item.avgElo,
+      year: item.year,
+      source: item.source,
+      era: item.era,
+      externalUrl: item.url,
+      syncedToCloud: Boolean(cloudUser),
+    };
+    await saveGameToLibrary(entry);
+    if (cloudUser) {
+      await saveDiscoveredGameToCloud(cloudUser.uid, item).catch(() => {});
+    }
+    setSavedGames(await getAllSavedGames());
+  };
+
+  const handleSyncLocalToCloud = async () => {
+    if (!cloudUser) return;
+    setCloudSyncing(true);
+    try {
+      const localOnly = mergedSavedGames.filter((g) => !g.syncedToCloud);
+      for (const item of localOnly) {
+        await saveGameToCloud(cloudUser.uid, item.game, {
+          source: item.source,
+          era: item.era,
+          tags: item.tags,
+          externalUrl: item.externalUrl,
+        });
+        await saveGameToLibrary({ ...item, syncedToCloud: true });
+      }
+      setSavedGames(await getAllSavedGames());
+      await updateUserSyncSettings(cloudUser.uid, { markSyncedNow: true });
+    } finally {
+      setCloudSyncing(false);
+    }
+  };
+
+  const handleAddWatchlist = async (platform: 'lichess' | 'chesscom', username: string) => {
+    if (!cloudUser) return;
+    await upsertWatchlistItem(cloudUser.uid, {
+      platform,
+      username,
+      displayName: username,
+      autoSync: true,
+    });
+    const synced = await syncWatchlistPlayers([{ platform, username }], 4);
+    await Promise.allSettled(
+      synced.profiles.map((p) => upsertPlayerProfile(cloudUser.uid, p))
+    );
+    const prof = synced.profiles[0];
+    if (prof) {
+      await upsertWatchlistItem(cloudUser.uid, {
+        platform,
+        username,
+        displayName: prof.name || username,
+        latestRating: Math.max(prof.blitzRating || 0, prof.rapidRating || 0, prof.fideRating || 0),
+        avatarUrl: prof.avatarUrl,
+        autoSync: true,
+        markSyncedNow: true,
+      });
+    }
+  };
+
+  const handleRemoveWatchlist = async (watchId: string) => {
+    if (!cloudUser) return;
+    await deleteWatchlistItem(cloudUser.uid, watchId);
+  };
+
+  const handleSignInGoogle = async () => {
+    try {
+      await signInWithGoogle();
+    } catch (err) {
+      console.error('Google Sign-In failed:', err);
+    }
+  };
+
+  const handleSignOutGoogle = async () => {
+    try {
+      await signOutUser();
+    } catch (err) {
+      console.error('Google Sign-Out failed:', err);
+    }
   };
 
   const navItems: Array<{ id: NavSection; label: string; icon: React.ReactNode }> = [
@@ -284,6 +809,7 @@ export default function App() {
   };
 
   return (
+    <AppErrorBoundary>
     <div className="min-h-screen bg-[#0B0D11] text-[#F3F4F6] flex flex-col relative">
       {/* Subtle Ambient App Stage Wallpaper */}
       <div className="fixed inset-0 pointer-events-none z-0 overflow-hidden" aria-hidden="true">
@@ -347,8 +873,118 @@ export default function App() {
           ))}
         </nav>
 
-        {/* Zone 3: 1 Primary CTA */}
-        <div className="flex items-center shrink-0">
+        {/* Zone 3: Radar Alert Bell & Primary CTA */}
+        <div className="flex items-center gap-2.5 shrink-0 relative">
+          {(() => {
+            const unreadCount = radarAlerts.filter((a) => !a.seen).length;
+            return (
+              <div className="relative">
+                <button
+                  type="button"
+                  onClick={() => setRadarBellOpen((v) => !v)}
+                  aria-label={lang === 'ar' ? 'إشعارات المباريات' : 'Match Alerts'}
+                  className="relative p-2 rounded-lg bg-white/5 hover:bg-white/10 border border-white/10 text-gray-200 cursor-pointer transition-colors"
+                >
+                  <Bell className={`w-4 h-4 ${unreadCount > 0 ? 'text-[#D4A853]' : ''}`} />
+                  {unreadCount > 0 && (
+                    <span className="absolute -top-1 -end-1 min-w-[16px] h-4 px-1 rounded-full bg-rose-500 text-white text-[10px] font-bold flex items-center justify-center">
+                      {unreadCount > 9 ? '9+' : unreadCount}
+                    </span>
+                  )}
+                </button>
+
+                {radarBellOpen && (
+                  <div className="fixed sm:absolute top-16 sm:top-full mt-2 end-4 sm:end-0 w-[calc(100vw-2rem)] sm:w-96 max-h-[75vh] flex flex-col rounded-2xl border border-[#D4A853]/35 bg-[#12151C] shadow-2xl z-50 overflow-hidden">
+                    <div className="px-4 py-3 border-b border-white/10 flex items-center justify-between gap-2">
+                      <span className="text-xs font-bold text-white flex items-center gap-1.5">
+                        <Flame className="w-3.5 h-3.5 text-orange-400" />
+                        <span>
+                          {lang === 'ar' ? 'تنبيهات انتهاء المباريات' : 'Finished Match Alerts'}
+                        </span>
+                      </span>
+                      <div className="flex items-center gap-2">
+                        <button
+                          type="button"
+                          disabled={radarLoading}
+                          onClick={() => runMatchRadarScan({ suppressFirstRunOsPopups: false })}
+                          className="p-1.5 rounded bg-white/8 hover:bg-white/15 text-[#D4A853] cursor-pointer disabled:opacity-50"
+                          title={lang === 'ar' ? 'فحص الآن' : 'Scan Now'}
+                        >
+                          <RefreshCw className={`w-3.5 h-3.5 ${radarLoading ? 'animate-spin' : ''}`} />
+                        </button>
+                        {unreadCount > 0 && (
+                          <button
+                            type="button"
+                            onClick={markAllAlertsSeen}
+                            className="text-[11px] text-gray-300 hover:text-white cursor-pointer"
+                          >
+                            {lang === 'ar' ? 'تحديد كمقروء' : 'Mark Read'}
+                          </button>
+                        )}
+                      </div>
+                    </div>
+
+                    <div className="overflow-y-auto p-2.5 space-y-2">
+                      {radarAlerts.length === 0 ? (
+                        <p className="text-xs text-gray-400 text-center py-6">
+                          {lang === 'ar'
+                            ? 'لا توجد تنبيهات بعد. اضغط تحديث لفحص البث المباشر.'
+                            : 'No alerts yet. Click Scan to check finished GM matches.'}
+                        </p>
+                      ) : (
+                        radarAlerts.slice(0, 12).map((al) => (
+                          <div
+                            key={al.id}
+                            className={`rounded-xl border p-3 space-y-2 ${
+                              al.seen
+                                ? 'bg-[#0B0D11]/70 border-white/8'
+                                : 'bg-[#0B0D11] border-[#D4A853]/40'
+                            }`}
+                          >
+                            <div className="flex items-center justify-between gap-2 text-[10px] font-mono">
+                              <span className="text-orange-300 font-bold">
+                                🔥 {al.dramaScore}/100 · {al.game.result}
+                              </span>
+                              <span className="text-gray-400">{al.reason}</span>
+                            </div>
+                            <p className="text-xs font-bold text-white leading-snug">
+                              {al.game.white} vs {al.game.black}
+                            </p>
+                            <div className="flex items-center gap-1.5">
+                              <button
+                                type="button"
+                                onClick={() => handleLaunch1ClickRecap(al.game, { alertId: al.id })}
+                                className="flex-1 inline-flex items-center justify-center gap-1 py-1.5 px-2.5 rounded-lg bg-[#D4A853] hover:bg-[#E2BA6A] text-[#0B0D11] text-[11px] font-bold cursor-pointer"
+                              >
+                                <Sparkles className="w-3 h-3" />
+                                <span>{lang === 'ar' ? 'فيديو فوري (1-Click)' : '1-Click Video'}</span>
+                              </button>
+                              <button
+                                type="button"
+                                onClick={() => {
+                                  const parsed = parsePgnOrFen(al.game.pgn);
+                                  if (parsed.game) {
+                                    setActiveGame(parsed.game);
+                                    markAlertSeen(al.id);
+                                    setRadarBellOpen(false);
+                                    navigateTo('analyze');
+                                  }
+                                }}
+                                className="py-1.5 px-2.5 rounded-lg bg-white/8 hover:bg-white/14 text-xs text-gray-200 cursor-pointer"
+                              >
+                                {t.nav.analyze}
+                              </button>
+                            </div>
+                          </div>
+                        ))
+                      )}
+                    </div>
+                  </div>
+                )}
+              </div>
+            );
+          })()}
+
           <button
             type="button"
             onClick={() => navigateTo('studio')}
@@ -453,6 +1089,10 @@ export default function App() {
               t={t}
               lang={lang}
               projects={projects}
+              recentFinishedGames={recentFinishedGames}
+              radarLoading={radarLoading}
+              onRefreshRadar={() => runMatchRadarScan({ suppressFirstRunOsPopups: false })}
+              onLaunch1ClickRecap={(item) => handleLaunch1ClickRecap(item)}
               onNavigate={navigateTo}
               onStartVideoFromPgn={(pgn) => {
                 const parsed = parsePgnOrFen(pgn);
@@ -481,6 +1121,7 @@ export default function App() {
               game={activeGame}
               settings={videoSettings}
               appSettings={appSettings}
+              autoRecapSignal={autoRecapSignal}
               onGameChange={setActiveGame}
               onSettingsChange={setVideoSettings}
               onProjectSaved={handleProjectSaved}
@@ -522,6 +1163,20 @@ export default function App() {
               t={t}
               lang={lang}
               appSettings={appSettings}
+              cloudUser={cloudUser}
+              watchlist={watchlist}
+              playerProfiles={playerProfiles}
+              savedGameIds={savedGameIdSet}
+              cloudSyncing={cloudSyncing}
+              onSignInGoogle={handleSignInGoogle}
+              onSyncWatchlistAndLive={() => handleSyncWatchlistAndLive(8)}
+              onAddWatchlist={handleAddWatchlist}
+              onRemoveWatchlist={handleRemoveWatchlist}
+              onSaveDiscoveredGame={handleSaveDiscoveredGame}
+              onOneClickRecapGame={(g) => {
+                applyGameToStudio(g);
+                setAutoRecapSignal((s) => s + 1);
+              }}
               onLoadIntoStudio={(g) => applyGameToStudio(g)}
               onLoadPlaylistIntoStudio={(games, title) => applyPlaylistToStudio(games, title)}
               onLoadIntoAnalyzer={(g) => {
@@ -569,7 +1224,10 @@ export default function App() {
             <GamesLibrary
               t={t}
               lang={lang}
-              games={savedGames}
+              games={mergedSavedGames}
+              isSignedIn={Boolean(cloudUser)}
+              cloudSyncing={cloudSyncing}
+              onSyncLocalToCloud={handleSyncLocalToCloud}
               onOpenStudio={(g) => applyGameToStudio(g)}
               onOpenAnalyzer={(g) => {
                 setActiveGame(g);
@@ -577,6 +1235,9 @@ export default function App() {
               }}
               onDelete={async (id) => {
                 await deleteSavedGame(id);
+                if (cloudUser) {
+                  await deleteCloudGame(cloudUser.uid, id).catch(() => {});
+                }
                 setSavedGames(await getAllSavedGames());
               }}
               onGoImport={() => navigateTo('import')}
@@ -605,7 +1266,15 @@ export default function App() {
               lang={lang}
               settings={appSettings}
               projectCount={projects.length}
-              gameCount={savedGames.length}
+              gameCount={mergedSavedGames.length}
+              cloudUser={cloudUser}
+              cloudSyncedGamesCount={cloudGames.length}
+              watchlistCount={watchlist.length}
+              playerProfileCount={playerProfiles.length}
+              cloudSyncing={cloudSyncing}
+              onSignInGoogle={handleSignInGoogle}
+              onSignOutGoogle={handleSignOutGoogle}
+              onSyncNow={() => handleSyncWatchlistAndLive(8).then(() => {})}
               onUpdateSettings={handleUpdateAppSettings}
               onClearData={async () => {
                 await clearAllStudioData();
@@ -679,6 +1348,51 @@ export default function App() {
         </div>
       )}
 
+      {/* Floating Breaking Match-End Banner */}
+      {activeBannerAlert && (
+        <div className="fixed bottom-20 md:bottom-6 end-4 z-50 w-[calc(100vw-2rem)] sm:w-96 rounded-2xl border border-[#D4A853]/60 bg-[#12151C]/95 backdrop-blur-md p-4 shadow-2xl space-y-2.5">
+          <div className="flex items-start justify-between gap-2">
+            <div className="space-y-0.5">
+              <span className="inline-flex items-center gap-1 text-[10px] font-bold text-orange-300 uppercase">
+                <Flame className="w-3 h-3" />
+                <span>
+                  {lang === 'ar' ? 'انتهت مباراة مهمة الآن!' : 'Big Match Just Finished!'} · 🔥{' '}
+                  {activeBannerAlert.dramaScore}/100
+                </span>
+              </span>
+              <p className="text-xs font-bold text-white">
+                {activeBannerAlert.game.white} vs {activeBannerAlert.game.black} (
+                {activeBannerAlert.game.result})
+              </p>
+              <p className="text-[11px] text-gray-400">{activeBannerAlert.reason}</p>
+            </div>
+            <button
+              type="button"
+              onClick={() => {
+                markAlertSeen(activeBannerAlert.id);
+                setActiveBannerAlert(null);
+              }}
+              aria-label="Close"
+              className="p-1 rounded text-gray-400 hover:text-white cursor-pointer"
+            >
+              <X className="w-4 h-4" />
+            </button>
+          </div>
+          <div className="flex items-center gap-2">
+            <button
+              type="button"
+              onClick={() =>
+                handleLaunch1ClickRecap(activeBannerAlert.game, { alertId: activeBannerAlert.id })
+              }
+              className="flex-1 inline-flex items-center justify-center gap-1.5 py-2 px-3 rounded-lg bg-[#D4A853] hover:bg-[#E2BA6A] text-[#0B0D11] text-xs font-bold cursor-pointer"
+            >
+              <Sparkles className="w-3.5 h-3.5" />
+              <span>{lang === 'ar' ? 'صناعة فيديو الآن بضغطة' : '1-Click Video Now'}</span>
+            </button>
+          </div>
+        </div>
+      )}
+
       {/* Rendered MP4 Video Player Modal */}
       <VideoPlayerModal
         t={t}
@@ -688,5 +1402,6 @@ export default function App() {
       />
       <OfflineIndicator lang={lang} />
     </div>
+    </AppErrorBoundary>
   );
 }

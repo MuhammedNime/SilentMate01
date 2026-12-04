@@ -10,6 +10,7 @@ import {
   Copy,
   Cpu,
   Download,
+  FileDown,
   FileText,
   Film,
   Flame,
@@ -18,7 +19,9 @@ import {
   Image as ImageIcon,
   Layers,
   Link as LinkIcon,
+  ListOrdered,
   Mic,
+  Monitor,
   Music,
   Pause,
   Play,
@@ -61,6 +64,7 @@ import {
   generateAiStoryScript,
   measureAudioDurationSec,
 } from '../services/aiStoryService';
+import { downloadAnnotatedPgn } from '../services/annotatedPgnService';
 import {
   playLiveAudioTest,
   playLiveGhostPing,
@@ -76,7 +80,10 @@ import {
   generateAutoDirectorPlan,
   suggestBestClipRange,
 } from '../services/autoDirectorService';
+import { generateClimaxAnimatedGif } from '../services/gifExportService';
+import { pickShortsHighlightByDuration } from '../services/matchDramaService';
 import { parsePgnOrFen, splitMultiplePgns } from '../services/chessService';
+import { detectOpeningNovelty } from '../services/openingNoveltyService';
 import {
   CHESS_PLAYERS_COUNT,
   findLocalPlayerPortrait,
@@ -104,10 +111,12 @@ import {
   validateHypotheticalMovesInput,
   type LoadedVideoAssets,
 } from '../services/videoFrameRenderer';
+import { ObsLiveOverlayModal } from './ObsLiveOverlayModal';
 import type {
   AmbientEffectStyle,
   AppSettings,
   ArrowColor,
+  BatchRenderJob,
   BoardFrameStyle,
   BrandPreset,
   CaptionBgStyle,
@@ -136,6 +145,7 @@ interface VideoStudioProps {
   game: ParsedGame;
   settings: VideoSettings;
   appSettings: AppSettings;
+  autoRecapSignal?: number;
   onGameChange: (game: ParsedGame) => void;
   onSettingsChange: (settings: VideoSettings) => void;
   onProjectSaved: (project: VideoProject) => void;
@@ -171,6 +181,7 @@ export const VideoStudio: React.FC<VideoStudioProps> = ({
   game,
   settings,
   appSettings,
+  autoRecapSignal = 0,
   onGameChange,
   onSettingsChange,
   onProjectSaved,
@@ -197,6 +208,9 @@ export const VideoStudio: React.FC<VideoStudioProps> = ({
 
   // Auto-Director, AI Story, Voiceover, Presets & Thumbnail state
   const [autoDirecting, setAutoDirecting] = useState(false);
+  const [oneClickRecapping, setOneClickRecapping] = useState(false);
+  const [oneClickRecapStatus, setOneClickRecapStatus] = useState('');
+  const lastAutoRecapSignalRef = useRef<number>(0);
   const [analyzingStory, setAnalyzingStory] = useState(false);
   const [storyProgress, setStoryProgress] = useState('');
   const [storyError, setStoryError] = useState<string | null>(null);
@@ -215,6 +229,8 @@ export const VideoStudio: React.FC<VideoStudioProps> = ({
   const [generatedThumbUrl, setGeneratedThumbUrl] = useState<string | null>(null);
   const [generatingThumb, setGeneratingThumb] = useState(false);
   const [thumbHeadline, setThumbHeadline] = useState('');
+  const [thumbClimaxPly, setThumbClimaxPly] = useState<number | 'auto'>('auto');
+  const [thumbAspect, setThumbAspect] = useState<'auto' | '16:9' | '9:16'>('auto');
   const [youtubeSeo, setYoutubeSeo] = useState<YoutubeSeoPackage | null>(null);
   const [generatingSeo, setGeneratingSeo] = useState(false);
   const [copiedField, setCopiedField] = useState<string | null>(null);
@@ -244,6 +260,20 @@ export const VideoStudio: React.FC<VideoStudioProps> = ({
   const [renderedProject, setRenderedProject] = useState<VideoProject | null>(null);
   const [renderError, setRenderError] = useState<string | null>(null);
   const renderAbortRef = useRef<AbortController | null>(null);
+
+  // Dual Export (16:9 + 9:16), Batch Queue, GIF Climax, Novelty & OBS Overlay
+  const [obsOverlayOpen, setObsOverlayOpen] = useState(false);
+  const [gifExporting, setGifExporting] = useState(false);
+  const [gifProgressPct, setGifProgressPct] = useState(0);
+  const gifAbortRef = useRef<AbortController | null>(null);
+  const [dualExporting, setDualExporting] = useState(false);
+  const [dualExportStage, setDualExportStage] = useState('');
+  const [dualProjects, setDualProjects] = useState<{ wide?: VideoProject; shorts?: VideoProject } | null>(null);
+  const [batchQueue, setBatchQueue] = useState<BatchRenderJob[]>([]);
+  const [batchRunning, setBatchRunning] = useState(false);
+  const batchAbortRef = useRef<AbortController | null>(null);
+  const [noveltyDetecting, setNoveltyDetecting] = useState(false);
+  const [noveltyBanner, setNoveltyBanner] = useState<string | null>(null);
 
   const canvasRef = useRef<HTMLCanvasElement | null>(null);
   const lastSoundMoveIdxRef = useRef<string>('');
@@ -801,6 +831,142 @@ export const VideoStudio: React.FC<VideoStudioProps> = ({
     }
   };
 
+  const handleOneClickMatchRecap = async () => {
+    if (oneClickRecapping || game.moves.length === 0) return;
+    setOneClickRecapping(true);
+    setOneClickRecapStatus(lang === 'ar' ? '1/4 تحليل ستوكفيش...' : '1/4 Stockfish analysis...');
+    try {
+      let workingGame = game;
+      const hasAnalysis = workingGame.moves.some((m) => Boolean(m.analysis));
+      if (!hasAnalysis) {
+        setAnalyzingEngine(true);
+        setAnalysisPct(0);
+        const engine = new StockfishEngine();
+        try {
+          const analyzed = await analyzeFullGameWithStockfish(
+            engine,
+            workingGame.moves,
+            workingGame.initialFen,
+            Math.min(8, appSettings.stockfishDepth),
+            (ply, total, updatedMoves) => {
+              const pct = Math.round((ply / Math.max(1, total)) * 100);
+              setAnalysisPct(pct);
+              setOneClickRecapStatus(`1/4 Stockfish ${pct}%`);
+              workingGame = { ...workingGame, moves: updatedMoves };
+              onGameChange(workingGame);
+            }
+          );
+          workingGame = { ...workingGame, moves: analyzed };
+          onGameChange(workingGame);
+        } finally {
+          engine.terminate();
+          setAnalyzingEngine(false);
+        }
+      }
+
+      setOneClickRecapStatus(lang === 'ar' ? '2/4 الإخراج التلقائي والمؤثرات...' : '2/4 Auto-Director & FX...');
+      const curSettings = latestSettingsRef.current;
+      const plan = generateAutoDirectorPlan(workingGame, 'en', curSettings);
+      let nextAnnotations = { ...plan.annotations };
+
+      // Quick Opening Novelty check (non-blocking if offline)
+      if (!workingGame.noveltyPly && workingGame.moves.length >= 6) {
+        try {
+          const nov = await detectOpeningNovelty(workingGame, { lang, maxCheckPlies: 28 });
+          if (nov.found && nov.noveltyPly) {
+            workingGame = { ...workingGame, noveltyPly: nov.noveltyPly, noveltySan: nov.noveltySan };
+            onGameChange(workingGame);
+            const prevAnn = nextAnnotations[nov.noveltyPly] || {};
+            nextAnnotations[nov.noveltyPly] = {
+              ...prevAnn,
+              badge: prevAnn.badge || 'great',
+              spotlight: true,
+              caption:
+                prevAnn.caption ||
+                `Opening Novelty! ${nov.noveltyMoveNumber}${nov.noveltyColor === 'w' ? '.' : '...'} ${nov.noveltySan}`,
+            };
+          }
+        } catch {
+          // skip offline
+        }
+      }
+
+      let nextSettings: VideoSettings = {
+        ...curSettings,
+        captionPlacement: 'panel',
+        showBoardBadges: true,
+        autoEngineArrows: true,
+        autoCameraZoom: true,
+        autoImpactFx: true,
+        viralHookEnabled: true,
+        viralHookDurationSec: curSettings.viralHookDurationSec ?? 1.8,
+        viralHookText: curSettings.viralHookText || plan.suggestedViralHook,
+        moveAnnotations: nextAnnotations,
+      };
+      onSettingsChange(nextSettings);
+
+      const firstAnnotatedPly = Object.keys(nextAnnotations).map(Number).sort((a, b) => a - b)[0];
+      if (firstAnnotatedPly) {
+        setSelectedEditPly(firstAnnotatedPly);
+      }
+
+      setOneClickRecapStatus(lang === 'ar' ? '3/4 صياغة القصة الذكية...' : '3/4 AI Story script...');
+      try {
+        const styleMode: CommentaryStyleMode = nextSettings.commentaryStyleMode || 'deep';
+        const segments = await generateAiStoryScript(workingGame, nextSettings, lang, styleMode);
+        if (segments.length > 0) {
+          nextSettings = {
+            ...nextSettings,
+            commentaryStyleMode: styleMode,
+            storySegments: segments,
+          };
+          onSettingsChange(nextSettings);
+        }
+      } catch {
+        // Optional AI step: continue cleanly if Gemini API key is not configured
+      }
+
+      setOneClickRecapStatus(lang === 'ar' ? '4/4 تجهيز الصورة المصغرة وSEO...' : '4/4 Thumbnail & SEO...');
+      const climaxMove =
+        workingGame.moves.find((m) => m.classification === 'brilliant') ||
+        workingGame.moves.find((m) => m.isCheckmate) ||
+        workingGame.moves.find((m) => m.classification === 'blunder') ||
+        workingGame.moves[Math.max(0, workingGame.moves.length - 1)];
+
+      const thumbAspectResolved: '16:9' | '9:16' =
+        thumbAspect === 'auto'
+          ? nextSettings.aspectRatio === '9:16'
+            ? '9:16'
+            : '16:9'
+          : thumbAspect;
+
+      const thumbUrl = await generateThumbnailDataUrl(workingGame, nextSettings, lang, {
+        highlightPly: climaxMove?.ply,
+        headline: thumbHeadline.trim() || nextSettings.viralHookText || nextSettings.videoTitle,
+        aspect: thumbAspectResolved,
+      });
+      setGeneratedThumbUrl(thumbUrl);
+      setYoutubeSeo(buildSmartYoutubeSeoPackage(workingGame, nextSettings, lang));
+      setCurrentTime(0);
+      setIsPlaying(false);
+      triggerHaptic('success').catch(() => {});
+    } finally {
+      setOneClickRecapping(false);
+      setOneClickRecapStatus('');
+    }
+  };
+
+  useEffect(() => {
+    if (
+      autoRecapSignal > 0 &&
+      autoRecapSignal !== lastAutoRecapSignalRef.current &&
+      game.moves.length > 0
+    ) {
+      lastAutoRecapSignalRef.current = autoRecapSignal;
+      void handleOneClickMatchRecap();
+    }
+  }, [autoRecapSignal, game.id]);
+
   const runFullStoryScriptAnalysis = async (
     styleOverride?: CommentaryStyleMode
   ): Promise<{ segments: StoryNarrationSegment[]; nextAnnotations: Record<number, VideoMoveAnnotation> } | null> => {
@@ -1234,10 +1400,16 @@ export const VideoStudio: React.FC<VideoStudioProps> = ({
     setGeneratingThumb(true);
     try {
       const primaryGame = timeline.chapters[0]?.game || game;
+      const resolvedAspect: '16:9' | '9:16' =
+        thumbAspect === 'auto'
+          ? settings.aspectRatio === '9:16'
+            ? '9:16'
+            : '16:9'
+          : thumbAspect;
       const url = await generateThumbnailDataUrl(primaryGame, settings, lang, {
-        highlightPly: selectedEditPly || undefined,
+        highlightPly: thumbClimaxPly === 'auto' ? undefined : thumbClimaxPly,
         headline: thumbHeadline.trim() || undefined,
-        aspect: settings.aspectRatio === '9:16' ? '9:16' : '16:9',
+        aspect: resolvedAspect,
       });
       setGeneratedThumbUrl(url);
     } finally {
@@ -1514,6 +1686,225 @@ export const VideoStudio: React.FC<VideoStudioProps> = ({
     }).catch(() => {});
   };
 
+  const handleExportGifClimax = async () => {
+    if (gifExporting || game.moves.length === 0) return;
+    setGifExporting(true);
+    setGifProgressPct(0);
+    setRenderError(null);
+    const controller = new AbortController();
+    gifAbortRef.current = controller;
+    try {
+      const res = await generateClimaxAnimatedGif(game, settings, {
+        onProgress: (pct) => setGifProgressPct(pct),
+        signal: controller.signal,
+      });
+      const safeName = (settings.videoTitle || game.title || 'silentmate_climax')
+        .replace(/[^a-zA-Z0-9\u0600-\u06FF_-]+/g, '_')
+        .slice(0, 54);
+      await saveAndShareBlob({
+        blob: res.blob,
+        filename: `${safeName}_climax.gif`,
+        mimeType: 'image/gif',
+        title: `${settings.videoTitle || game.title} GIF`,
+        shareImmediately: false,
+      });
+      triggerHaptic('success').catch(() => {});
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : 'GIF export failed';
+      if (msg !== 'GIF export cancelled') {
+        setRenderError(msg);
+      }
+    } finally {
+      setGifExporting(false);
+    }
+  };
+
+  const handleDualExport = async () => {
+    if (dualExporting || isRendering) return;
+    if (game.moves.length === 0 && !(settings.playlist && settings.playlist.length > 0)) return;
+    setDualExporting(true);
+    setIsPlaying(false);
+    setRenderError(null);
+    setDualProjects(null);
+
+    const controller = new AbortController();
+    renderAbortRef.current = controller;
+
+    try {
+      // 1) Wide 16:9 YouTube Master
+      setDualExportStage(lang === 'ar' ? '1/2 إنتاج نسخة YouTube العريضة (16:9)...' : '1/2 Rendering 16:9 YouTube...');
+      const wideSettings: VideoSettings = { ...settings, aspectRatio: '16:9' };
+      const wideRes = await generateChessVideoMp4(
+        game,
+        wideSettings,
+        appSettings.encoderPreference,
+        (prog) => setRenderProgress(prog),
+        controller.signal
+      );
+      const wideNow = Date.now();
+      const wideProj: VideoProject = {
+        id: `proj_${wideNow}_16x9`,
+        name: `${settings.videoTitle || game.title} [16:9 YouTube]`,
+        createdAt: wideNow,
+        updatedAt: wideNow,
+        game,
+        settings: wideSettings,
+        durationSec: wideRes.durationSec,
+        fileSizeBytes: wideRes.mp4Blob.size,
+        encoderUsed: wideRes.encoderUsed,
+        thumbnailDataUrl: wideRes.thumbnailDataUrl,
+        mp4Blob: wideRes.mp4Blob,
+      };
+      onProjectSaved(wideProj);
+
+      // 2) Vertical 9:16 Shorts Climax Highlight
+      setDualExportStage(lang === 'ar' ? '2/2 إنتاج نسخة Shorts العمودية (9:16)...' : '2/2 Rendering 9:16 Shorts...');
+      const clipWindow = pickShortsHighlightByDuration(game, 30, settings.moveDurationSec);
+      const shortsSettings: VideoSettings = {
+        ...settings,
+        playlist: undefined,
+        aspectRatio: '9:16',
+        clipStartPly: settings.clipStartPly ?? clipWindow.startPly,
+        clipEndPly: settings.clipEndPly ?? clipWindow.endPly,
+        viralHookEnabled: true,
+        viralHookDurationSec: 1.5,
+      };
+      const shortsRes = await generateChessVideoMp4(
+        game,
+        shortsSettings,
+        appSettings.encoderPreference,
+        (prog) => setRenderProgress(prog),
+        controller.signal
+      );
+      const shortsNow = Date.now();
+      const shortsProj: VideoProject = {
+        id: `proj_${shortsNow}_9x16`,
+        name: `${settings.videoTitle || game.title} [9:16 Shorts]`,
+        createdAt: shortsNow,
+        updatedAt: shortsNow,
+        game,
+        settings: shortsSettings,
+        durationSec: shortsRes.durationSec,
+        fileSizeBytes: shortsRes.mp4Blob.size,
+        encoderUsed: shortsRes.encoderUsed,
+        thumbnailDataUrl: shortsRes.thumbnailDataUrl,
+        mp4Blob: shortsRes.mp4Blob,
+      };
+      onProjectSaved(shortsProj);
+      setDualProjects({ wide: wideProj, shorts: shortsProj });
+      setRenderedProject(wideProj);
+      triggerHaptic('success').catch(() => {});
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : 'Dual export failed.';
+      if (msg !== 'Render cancelled') {
+        setRenderError(msg);
+      }
+    } finally {
+      setDualExporting(false);
+      setDualExportStage('');
+    }
+  };
+
+  const handleAddToBatchQueue = () => {
+    if (game.moves.length === 0 && !(settings.playlist && settings.playlist.length > 0)) return;
+    const job: BatchRenderJob = {
+      id: `job_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`,
+      title: `${settings.videoTitle || game.title} (${settings.aspectRatio})`,
+      game,
+      settings: { ...settings },
+      status: 'queued',
+      progressPct: 0,
+    };
+    setBatchQueue((prev) => [...prev, job]);
+    triggerHaptic('tap').catch(() => {});
+  };
+
+  const handleRunBatchQueue = async () => {
+    if (batchRunning || isRendering) return;
+    const pending = batchQueue.filter((j) => j.status === 'queued' || j.status === 'error');
+    if (pending.length === 0) return;
+    setBatchRunning(true);
+    const controller = new AbortController();
+    batchAbortRef.current = controller;
+
+    try {
+      for (const job of pending) {
+        if (controller.signal.aborted) break;
+        setBatchQueue((prev) =>
+          prev.map((j) => (j.id === job.id ? { ...j, status: 'rendering', progressPct: 0, errorMessage: undefined } : j))
+        );
+        try {
+          const res = await generateChessVideoMp4(
+            job.game,
+            job.settings,
+            appSettings.encoderPreference,
+            (prog) => {
+              setRenderProgress(prog);
+              setBatchQueue((prev) =>
+                prev.map((j) => (j.id === job.id ? { ...j, progressPct: prog.percent } : j))
+              );
+            },
+            controller.signal
+          );
+          const now = Date.now();
+          const proj: VideoProject = {
+            id: `proj_${now}_${Math.random().toString(36).slice(2, 6)}`,
+            name: job.title,
+            createdAt: now,
+            updatedAt: now,
+            game: job.game,
+            settings: job.settings,
+            durationSec: res.durationSec,
+            fileSizeBytes: res.mp4Blob.size,
+            encoderUsed: res.encoderUsed,
+            thumbnailDataUrl: res.thumbnailDataUrl,
+            mp4Blob: res.mp4Blob,
+          };
+          onProjectSaved(proj);
+          setBatchQueue((prev) =>
+            prev.map((j) =>
+              j.id === job.id ? { ...j, status: 'done', progressPct: 100, project: proj } : j
+            )
+          );
+        } catch (err) {
+          const msg = err instanceof Error ? err.message : 'Job failed';
+          setBatchQueue((prev) =>
+            prev.map((j) => (j.id === job.id ? { ...j, status: 'error', errorMessage: msg } : j))
+          );
+          if (msg === 'Render cancelled') break;
+        }
+      }
+      triggerHaptic('success').catch(() => {});
+    } finally {
+      setBatchRunning(false);
+    }
+  };
+
+  const handleDetectNoveltyInStudio = async () => {
+    if (noveltyDetecting || game.moves.length < 4) return;
+    setNoveltyDetecting(true);
+    setNoveltyBanner(null);
+    try {
+      const res = await detectOpeningNovelty(game, { lang });
+      setNoveltyBanner(lang === 'ar' ? res.summaryAr : res.summaryEn);
+      if (res.found && res.noveltyPly) {
+        onGameChange({
+          ...game,
+          noveltyPly: res.noveltyPly,
+          noveltySan: res.noveltySan,
+        });
+        updateMoveAnnotation(res.noveltyPly, {
+          badge: 'great',
+          spotlight: true,
+          caption: `Opening Novelty! ${res.noveltyMoveNumber}${res.noveltyColor === 'w' ? '.' : '...'} ${res.noveltySan}`,
+        });
+        jumpPreviewToPly(res.noveltyPly, false, 0);
+      }
+    } finally {
+      setNoveltyDetecting(false);
+    }
+  };
+
   const buildSeededPlaylist = (): PlaylistGameItem[] => {
     if (settings.playlist && settings.playlist.length > 0) {
       return [...settings.playlist];
@@ -1711,7 +2102,25 @@ export const VideoStudio: React.FC<VideoStudioProps> = ({
               </p>
             </div>
 
-            <div className="flex items-center gap-2">
+            <div className="flex flex-wrap items-center gap-2">
+              <button
+                type="button"
+                onClick={() => downloadAnnotatedPgn(game, { lang, annotations: settings.moveAnnotations }).catch(() => {})}
+                className="inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg bg-emerald-500/15 hover:bg-emerald-500/25 border border-emerald-500/30 text-xs font-semibold text-emerald-300 transition-colors cursor-pointer"
+                title={lang === 'ar' ? 'تصدير PGN مُعلَّق بالأسهم والتقييمات' : 'Export Annotated PGN'}
+              >
+                <FileDown className="w-3.5 h-3.5" />
+                <span>{lang === 'ar' ? 'PGN مُعلَّق' : 'Annotated PGN'}</span>
+              </button>
+              <button
+                type="button"
+                onClick={() => setObsOverlayOpen(true)}
+                className="inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg bg-sky-500/15 hover:bg-sky-500/25 border border-sky-500/35 text-xs font-semibold text-sky-300 transition-colors cursor-pointer"
+                title={lang === 'ar' ? 'فتح نافذة البث المباشر OBS' : 'Open OBS Broadcast Overlay'}
+              >
+                <Monitor className="w-3.5 h-3.5" />
+                <span>OBS</span>
+              </button>
               <button
                 type="button"
                 onClick={() => onSettingsChange({ ...settings, boardFlipped: !settings.boardFlipped })}
@@ -1806,18 +2215,56 @@ export const VideoStudio: React.FC<VideoStudioProps> = ({
               </div>
 
               {!isRendering ? (
-                <button
-                  type="button"
-                  onClick={handleGenerateVideo}
-                  className="inline-flex items-center gap-2 px-5 py-2.5 rounded-lg bg-[#D4A853] hover:bg-[#E2BA6A] text-[#0B0D11] text-sm font-bold transition-colors whitespace-nowrap shrink-0 cursor-pointer"
-                >
-                  <Film className="w-4 h-4" />
-                  <span>{t.actions.generateVideo}</span>
-                </button>
+                <div className="flex flex-wrap items-center gap-2">
+                  <button
+                    type="button"
+                    onClick={handleAddToBatchQueue}
+                    className="inline-flex items-center gap-1.5 px-3 py-2.5 rounded-lg bg-white/8 hover:bg-white/15 border border-white/12 text-xs font-semibold text-gray-100 whitespace-nowrap cursor-pointer"
+                    title={lang === 'ar' ? 'إضافة لطابور الإنتاج المتسلسل' : 'Add to Batch Render Queue'}
+                  >
+                    <ListOrdered className="w-3.5 h-3.5 text-[#D4A853]" />
+                    <span>{lang === 'ar' ? '+ للطابور' : '+ Queue'}</span>
+                  </button>
+                  <button
+                    type="button"
+                    disabled={gifExporting}
+                    onClick={handleExportGifClimax}
+                    className="inline-flex items-center gap-1.5 px-3 py-2.5 rounded-lg bg-sky-500/15 hover:bg-sky-500/25 border border-sky-500/35 text-xs font-semibold text-sky-300 whitespace-nowrap cursor-pointer disabled:opacity-50"
+                  >
+                    <ImageIcon className="w-3.5 h-3.5" />
+                    <span>
+                      {gifExporting
+                        ? `GIF ${gifProgressPct}%`
+                        : lang === 'ar'
+                        ? 'GIF اللقطة'
+                        : 'Climax GIF'}
+                    </span>
+                  </button>
+                  <button
+                    type="button"
+                    disabled={dualExporting}
+                    onClick={handleDualExport}
+                    className="inline-flex items-center gap-1.5 px-3.5 py-2.5 rounded-lg bg-emerald-500/20 hover:bg-emerald-500/30 border border-emerald-500/40 text-emerald-300 text-xs font-bold whitespace-nowrap cursor-pointer disabled:opacity-50"
+                  >
+                    <Layers className="w-3.5 h-3.5" />
+                    <span>{lang === 'ar' ? 'مزدوج 16:9 + 9:16' : 'Dual 16:9 + 9:16'}</span>
+                  </button>
+                  <button
+                    type="button"
+                    onClick={handleGenerateVideo}
+                    className="inline-flex items-center gap-2 px-5 py-2.5 rounded-lg bg-[#D4A853] hover:bg-[#E2BA6A] text-[#0B0D11] text-sm font-bold transition-colors whitespace-nowrap shrink-0 cursor-pointer"
+                  >
+                    <Film className="w-4 h-4" />
+                    <span>{t.actions.generateVideo}</span>
+                  </button>
+                </div>
               ) : (
                 <button
                   type="button"
-                  onClick={() => renderAbortRef.current?.abort()}
+                  onClick={() => {
+                    renderAbortRef.current?.abort();
+                    batchAbortRef.current?.abort();
+                  }}
                   className="inline-flex items-center gap-2 px-4 py-2.5 rounded-lg bg-red-500/20 hover:bg-red-500/30 border border-red-500/40 text-red-300 text-xs font-semibold whitespace-nowrap shrink-0 cursor-pointer"
                 >
                   <Square className="w-3.5 h-3.5 fill-current" />
@@ -1959,6 +2406,139 @@ export const VideoStudio: React.FC<VideoStudioProps> = ({
                   <Download className="w-3.5 h-3.5" />
                   <span>{t.actions.downloadMp4}</span>
                 </button>
+              </div>
+            </div>
+          )}
+
+          {/* Dual Export Progress & Outputs */}
+          {dualExporting && dualExportStage && (
+            <div className="rounded-xl border border-emerald-500/35 bg-emerald-950/25 px-4 py-2.5 text-xs font-semibold text-emerald-300">
+              {dualExportStage}
+            </div>
+          )}
+
+          {dualProjects && !dualExporting && !isRendering && (
+            <div className="rounded-xl border border-emerald-500/35 bg-emerald-950/20 p-4 space-y-2.5">
+              <p className="text-xs font-bold text-emerald-300">
+                {lang === 'ar'
+                  ? '✅ اكتمل التصدير المزدوج (YouTube 16:9 + Shorts 9:16)'
+                  : '✅ Dual Export Ready (YouTube 16:9 + Shorts 9:16)'}
+              </p>
+              <div className="flex flex-wrap gap-2">
+                {dualProjects.wide && (
+                  <button
+                    type="button"
+                    onClick={() => handleDownloadMp4(dualProjects.wide!)}
+                    className="inline-flex items-center gap-1.5 px-3 py-2 rounded-lg bg-[#D4A853] hover:bg-[#E2BA6A] text-[#0B0D11] text-xs font-bold cursor-pointer"
+                  >
+                    <Download className="w-3.5 h-3.5" />
+                    <span>Download 16:9 MP4</span>
+                  </button>
+                )}
+                {dualProjects.shorts && (
+                  <button
+                    type="button"
+                    onClick={() => handleDownloadMp4(dualProjects.shorts!)}
+                    className="inline-flex items-center gap-1.5 px-3 py-2 rounded-lg bg-emerald-500 hover:bg-emerald-400 text-[#0B0D11] text-xs font-bold cursor-pointer"
+                  >
+                    <Download className="w-3.5 h-3.5" />
+                    <span>Download 9:16 Shorts MP4</span>
+                  </button>
+                )}
+              </div>
+            </div>
+          )}
+
+          {/* Sequential Batch Render Queue */}
+          {batchQueue.length > 0 && (
+            <div className="rounded-xl border border-white/12 bg-[#12151C] p-4 space-y-3">
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <div className="flex items-center gap-2 text-xs font-bold text-white">
+                  <ListOrdered className="w-4 h-4 text-[#D4A853]" />
+                  <span>
+                    {lang === 'ar'
+                      ? `طابور الإنتاج المتسلسل (${batchQueue.length})`
+                      : `Batch Render Queue (${batchQueue.length})`}
+                  </span>
+                </div>
+                <div className="flex items-center gap-2">
+                  {!batchRunning ? (
+                    <button
+                      type="button"
+                      disabled={isRendering || !batchQueue.some((j) => j.status === 'queued' || j.status === 'error')}
+                      onClick={handleRunBatchQueue}
+                      className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-[#D4A853] hover:bg-[#E2BA6A] text-[#0B0D11] text-xs font-bold cursor-pointer disabled:opacity-45"
+                    >
+                      <Play className="w-3 h-3" />
+                      <span>{lang === 'ar' ? 'بدء الطابور' : 'Render Queue'}</span>
+                    </button>
+                  ) : (
+                    <button
+                      type="button"
+                      onClick={() => batchAbortRef.current?.abort()}
+                      className="px-3 py-1.5 rounded-lg bg-red-500/20 border border-red-500/40 text-red-300 text-xs font-bold cursor-pointer"
+                    >
+                      {lang === 'ar' ? 'إيقاف الطابور' : 'Stop Queue'}
+                    </button>
+                  )}
+                  <button
+                    type="button"
+                    disabled={batchRunning}
+                    onClick={() => setBatchQueue([])}
+                    className="px-2.5 py-1.5 rounded-lg bg-white/8 text-xs text-gray-300 hover:text-white cursor-pointer disabled:opacity-45"
+                  >
+                    {lang === 'ar' ? 'تفريغ' : 'Clear'}
+                  </button>
+                </div>
+              </div>
+
+              <div className="space-y-1.5 max-h-48 overflow-y-auto">
+                {batchQueue.map((job) => (
+                  <div
+                    key={job.id}
+                    className="flex items-center justify-between gap-2 rounded-lg bg-[#0B0D11] border border-white/8 px-3 py-2 text-xs"
+                  >
+                    <div className="min-w-0 flex-1">
+                      <p className="font-semibold text-white truncate">{job.title}</p>
+                      <p className="text-[10px] font-mono text-gray-400">
+                        {job.status === 'rendering'
+                          ? `${lang === 'ar' ? 'جاري الإنتاج' : 'Rendering'} ${job.progressPct || 0}%`
+                          : job.status === 'done'
+                          ? lang === 'ar'
+                            ? 'مكتمل ✅'
+                            : 'Ready ✅'
+                          : job.status === 'error'
+                          ? job.errorMessage || 'Error'
+                          : lang === 'ar'
+                          ? 'في الانتظار...'
+                          : 'Queued'}
+                      </p>
+                    </div>
+                    <div className="flex items-center gap-1.5 shrink-0">
+                      {job.project && (
+                        <button
+                          type="button"
+                          onClick={() => handleDownloadMp4(job.project!)}
+                          className="inline-flex items-center gap-1 px-2.5 py-1 rounded bg-emerald-500/20 text-emerald-300 text-[11px] font-bold cursor-pointer"
+                        >
+                          <Download className="w-3 h-3" />
+                          <span>MP4</span>
+                        </button>
+                      )}
+                      {job.status !== 'rendering' && (
+                        <button
+                          type="button"
+                          onClick={() =>
+                            setBatchQueue((prev) => prev.filter((item) => item.id !== job.id))
+                          }
+                          className="p-1 text-gray-400 hover:text-red-400 cursor-pointer"
+                        >
+                          <Trash2 className="w-3.5 h-3.5" />
+                        </button>
+                      )}
+                    </div>
+                  </div>
+                ))}
               </div>
             </div>
           )}
@@ -2253,7 +2833,7 @@ export const VideoStudio: React.FC<VideoStudioProps> = ({
                   </select>
                 </div>
 
-                {/* Stockfish Pre-Evaluation for Video */}
+                {/* Stockfish Pre-Evaluation & Opening Novelty */}
                 <div className="rounded-xl border border-white/10 bg-[#0E1117] p-3.5 space-y-2.5">
                   <div className="flex items-center justify-between gap-2">
                     <div className="flex items-center gap-2 text-xs font-semibold text-white">
@@ -2264,13 +2844,33 @@ export const VideoStudio: React.FC<VideoStudioProps> = ({
                       <span className="text-xs font-mono text-[#34D399] tabular-nums">{analysisPct}%</span>
                     )}
                   </div>
-                  <button
-                    type="button"
-                    onClick={handleAnalyzeForVideo}
-                    className="w-full py-2 px-3 rounded-lg bg-emerald-500/15 hover:bg-emerald-500/25 border border-emerald-500/30 text-emerald-300 text-xs font-semibold transition-colors cursor-pointer"
-                  >
-                    {analyzingEngine ? t.actions.stopAnalysis : t.actions.analyzeFullGame}
-                  </button>
+                  <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
+                    <button
+                      type="button"
+                      onClick={handleAnalyzeForVideo}
+                      className="py-2 px-3 rounded-lg bg-emerald-500/15 hover:bg-emerald-500/25 border border-emerald-500/30 text-emerald-300 text-xs font-semibold transition-colors cursor-pointer"
+                    >
+                      {analyzingEngine ? t.actions.stopAnalysis : t.actions.analyzeFullGame}
+                    </button>
+                    <button
+                      type="button"
+                      disabled={noveltyDetecting || game.moves.length < 4}
+                      onClick={handleDetectNoveltyInStudio}
+                      className="inline-flex items-center justify-center gap-1.5 py-2 px-3 rounded-lg bg-amber-500/15 hover:bg-amber-500/25 border border-amber-500/30 text-amber-300 text-xs font-semibold transition-colors cursor-pointer disabled:opacity-45"
+                    >
+                      <Sparkles className="w-3.5 h-3.5" />
+                      <span>
+                        {noveltyDetecting
+                          ? '...'
+                          : lang === 'ar'
+                          ? 'كشف النقلة الجديدة (TN)'
+                          : 'Detect Opening Novelty'}
+                      </span>
+                    </button>
+                  </div>
+                  {noveltyBanner && (
+                    <p className="text-[11px] text-[#D4A853] leading-relaxed">{noveltyBanner}</p>
+                  )}
                 </div>
 
                 {/* URL Importer */}
@@ -2968,26 +3568,43 @@ export const VideoStudio: React.FC<VideoStudioProps> = ({
 
               return (
                 <div className="space-y-4">
-                  {/* 1-Click Auto-Director AI */}
+                  {/* 1-Click Auto-Director AI & Match Recap */}
                   <div className="rounded-xl bg-gradient-to-br from-[#D4A853]/12 to-[#12151C] border border-[#D4A853]/35 p-3.5 space-y-2">
                     <div className="flex items-center justify-between gap-2">
                       <span className="inline-flex items-center gap-1.5 text-xs font-bold text-[#D4A853]">
                         <Wand2 className="w-4 h-4" />
                         <span>{t.studio.autoDirectorTitle}</span>
                       </span>
-                      {analyzingEngine && (
-                        <span className="text-[11px] font-mono text-emerald-400">{analysisPct}%</span>
+                      {(analyzingEngine || oneClickRecapStatus) && (
+                        <span className="text-[11px] font-mono text-emerald-400">
+                          {oneClickRecapStatus || `${analysisPct}%`}
+                        </span>
                       )}
                     </div>
                     <p className="text-[11px] text-gray-300 leading-relaxed">{t.studio.autoDirectorDesc}</p>
-                    <button
-                      type="button"
-                      disabled={autoDirecting || (game.moves.length === 0 && !(settings.playlist?.length))}
-                      onClick={handleAutoDirect}
-                      className="w-full py-2 px-3 rounded-lg bg-[#D4A853] hover:bg-[#E2BA6A] text-[#0B0D11] text-xs font-bold cursor-pointer disabled:opacity-50"
-                    >
-                      {autoDirecting ? `${t.actions.analyzeFullGame} (${analysisPct}%)` : t.studio.autoDirectorBtn}
-                    </button>
+                    <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
+                      <button
+                        type="button"
+                        disabled={autoDirecting || oneClickRecapping || (game.moves.length === 0 && !(settings.playlist?.length))}
+                        onClick={handleAutoDirect}
+                        className="w-full py-2 px-3 rounded-lg bg-[#D4A853] hover:bg-[#E2BA6A] text-[#0B0D11] text-xs font-bold cursor-pointer disabled:opacity-50"
+                      >
+                        {autoDirecting ? `${t.actions.analyzeFullGame} (${analysisPct}%)` : t.studio.autoDirectorBtn}
+                      </button>
+                      <button
+                        type="button"
+                        disabled={oneClickRecapping || autoDirecting || game.moves.length === 0}
+                        onClick={handleOneClickMatchRecap}
+                        className="w-full py-2 px-3 rounded-lg bg-emerald-500/20 hover:bg-emerald-500/30 border border-emerald-500/40 text-emerald-200 text-xs font-bold inline-flex items-center justify-center gap-1.5 cursor-pointer disabled:opacity-50"
+                      >
+                        <Sparkles className={`w-3.5 h-3.5 ${oneClickRecapping ? 'animate-spin' : ''}`} />
+                        <span>
+                          {oneClickRecapping
+                            ? (lang === 'ar' ? 'جاري الإنتاج...' : 'Building Recap...')
+                            : (lang === 'ar' ? 'ملخص بضغطة واحدة (1-Click)' : '1-Click Match Recap')}
+                        </span>
+                      </button>
+                    </div>
                   </div>
 
                   {/* Viral Video Production Suite */}
@@ -3483,12 +4100,32 @@ export const VideoStudio: React.FC<VideoStudioProps> = ({
 
                   {/* Shorts Clipper & Puzzle Hook Mode */}
                   <div className="rounded-xl bg-[#0B0D11] border border-white/10 p-3.5 space-y-3">
-                    <div className="flex items-center justify-between gap-2">
+                    <div className="flex flex-wrap items-center justify-between gap-2">
                       <span className="inline-flex items-center gap-1.5 text-xs font-bold text-white">
                         <Scissors className="w-3.5 h-3.5 text-[#D4A853]" />
                         <span>{t.studio.shortsClipTitle}</span>
                       </span>
-                      <div className="flex items-center gap-1.5">
+                      <div className="flex flex-wrap items-center gap-1.5">
+                        {([15, 30, 45] as const).map((durSec) => (
+                          <button
+                            key={durSec}
+                            type="button"
+                            disabled={game.moves.length === 0}
+                            onClick={() => {
+                              const clip = pickShortsHighlightByDuration(game, durSec, settings.moveDurationSec);
+                              onSettingsChange({
+                                ...settings,
+                                clipStartPly: clip.startPly,
+                                clipEndPly: clip.endPly,
+                                puzzlePly: clip.peakPly,
+                              });
+                              setCurrentTime(0);
+                            }}
+                            className="px-2 py-1 rounded bg-white/8 hover:bg-[#D4A853]/25 border border-white/12 text-[#D4A853] text-[10px] font-mono font-bold cursor-pointer disabled:opacity-40"
+                          >
+                            {durSec}s
+                          </button>
+                        ))}
                         <button
                           type="button"
                           onClick={() => {
@@ -5521,6 +6158,47 @@ export const VideoStudio: React.FC<VideoStudioProps> = ({
                         className="w-full rounded-lg bg-[#0B0D11] border border-white/12 px-2.5 py-1.5 text-xs text-white focus:border-[#D4A853] focus:outline-none"
                       />
                     </div>
+                    <div className="grid grid-cols-2 gap-2">
+                      <div>
+                        <label className="block text-[10px] text-gray-400 mb-1">
+                          {lang === 'ar' ? 'لقطة الذروة' : 'Climax Move'}
+                        </label>
+                        <select
+                          value={thumbClimaxPly}
+                          onChange={(e) =>
+                            setThumbClimaxPly(e.target.value === 'auto' ? 'auto' : Number(e.target.value))
+                          }
+                          className="w-full rounded-lg bg-[#0B0D11] border border-white/12 px-2 py-1.5 text-[11px] text-white"
+                        >
+                          <option value="auto">
+                            {lang === 'ar' ? 'تلقائي (أفضل لقطة)' : 'Auto (Best Climax)'}
+                          </option>
+                          {game.moves.map((m) => (
+                            <option key={m.ply} value={m.ply}>
+                              {m.moveNumber}
+                              {m.color === 'w' ? '.' : '...'} {m.san}
+                              {m.isCheckmate ? ' #' : m.classification ? ` (${m.classification})` : ''}
+                            </option>
+                          ))}
+                        </select>
+                      </div>
+                      <div>
+                        <label className="block text-[10px] text-gray-400 mb-1">
+                          {lang === 'ar' ? 'مقاس الصورة' : 'Thumb Format'}
+                        </label>
+                        <select
+                          value={thumbAspect}
+                          onChange={(e) =>
+                            setThumbAspect(e.target.value as 'auto' | '16:9' | '9:16')
+                          }
+                          className="w-full rounded-lg bg-[#0B0D11] border border-white/12 px-2 py-1.5 text-[11px] text-white"
+                        >
+                          <option value="auto">{lang === 'ar' ? 'مطابق للفيديو' : 'Match Video'}</option>
+                          <option value="16:9">16:9 YouTube</option>
+                          <option value="9:16">9:16 Shorts</option>
+                        </select>
+                      </div>
+                    </div>
                     <button
                       type="button"
                       disabled={generatingThumb || game.moves.length === 0}
@@ -5715,6 +6393,17 @@ export const VideoStudio: React.FC<VideoStudioProps> = ({
           </div>
         </div>
       </div>
+
+      {/* Clean OBS Live Broadcast Overlay Modal */}
+      <ObsLiveOverlayModal
+        open={obsOverlayOpen}
+        onClose={() => setObsOverlayOpen(false)}
+        lang={lang}
+        game={game}
+        boardTheme={settings.boardTheme}
+        pieceTheme={settings.pieceTheme}
+        initialFlipped={settings.boardFlipped}
+      />
     </div>
   );
 };

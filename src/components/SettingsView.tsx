@@ -1,8 +1,14 @@
-import React, { useState } from 'react';
-import { Check, Smartphone, Trash2 } from 'lucide-react';
+import React, { useEffect, useState } from 'react';
+import { Bell, Check, Cloud, LogIn, LogOut, RefreshCw, Smartphone, Trash2 } from 'lucide-react';
 import { BOARD_THEMES, PIECE_THEMES } from '../data/themesAndTemplates';
 import type { Translations } from '../i18n/translations';
 import { isNativeAndroid, triggerHaptic } from '../services/androidNativeService';
+import {
+  dispatchOsMatchNotification,
+  getDefaultAlertPlayersString,
+  getNotificationPermissionState,
+  requestMatchNotificationPermission,
+} from '../services/matchRadarService';
 import type { AppSettings, EncoderPreference, Language } from '../types/chess';
 
 interface SettingsViewProps {
@@ -11,6 +17,19 @@ interface SettingsViewProps {
   settings: AppSettings;
   projectCount: number;
   gameCount: number;
+  cloudUser?: {
+    uid: string;
+    email: string | null;
+    displayName: string | null;
+    photoURL?: string | null;
+  } | null;
+  cloudSyncedGamesCount?: number;
+  watchlistCount?: number;
+  playerProfileCount?: number;
+  cloudSyncing?: boolean;
+  onSignInGoogle?: () => Promise<void>;
+  onSignOutGoogle?: () => Promise<void>;
+  onSyncNow?: () => Promise<void>;
   onUpdateSettings: (next: AppSettings) => void;
   onClearData: () => Promise<void>;
 }
@@ -21,11 +40,24 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
   settings,
   projectCount,
   gameCount,
+  cloudUser,
+  cloudSyncedGamesCount = 0,
+  watchlistCount = 0,
+  playerProfileCount = 0,
+  cloudSyncing = false,
+  onSignInGoogle,
+  onSignOutGoogle,
+  onSyncNow,
   onUpdateSettings,
   onClearData,
 }) => {
   const [confirmClear, setConfirmClear] = useState(false);
   const [savedToast, setSavedToast] = useState(false);
+  const [notifPermission, setNotifPermission] = useState<'granted' | 'denied' | 'prompt' | 'unsupported'>('prompt');
+
+  useEffect(() => {
+    getNotificationPermissionState().then(setNotifPermission).catch(() => {});
+  }, []);
 
   const patch = (partial: Partial<AppSettings>) => {
     onUpdateSettings({ ...settings, ...partial });
@@ -44,6 +76,313 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
           </span>
         )}
       </div>
+
+      {/* Cloud Database & Auto-Sync */}
+      <section className="rounded-2xl border border-[#D4A853]/30 bg-[#12151C] p-5 space-y-4">
+        <div className="flex flex-wrap items-center justify-between gap-4">
+          <div className="flex items-start gap-3">
+            <div className="p-2.5 rounded-xl bg-[#D4A853]/15 text-[#D4A853] shrink-0">
+              <Cloud className="w-5 h-5" />
+            </div>
+            <div>
+              <h2 className="text-sm font-bold text-white">
+                {lang === 'ar'
+                  ? 'قاعدة البيانات السحابية والمزامنة التلقائية'
+                  : 'Cloud Chess Database & Auto-Sync'}
+              </h2>
+              <p className="text-xs text-gray-400 mt-0.5">
+                {lang === 'ar'
+                  ? 'احفظ مبارياتك، تصنيفات اللاعبين المباشرة (ELO)، وقائمة المتابعة عبر الويب والأندرويد.'
+                  : 'Sync your saved games, live GM ratings (ELO), and player watchlist across Web & Android.'}
+              </p>
+            </div>
+          </div>
+
+          {!cloudUser ? (
+            onSignInGoogle && (
+              <button
+                type="button"
+                onClick={() => onSignInGoogle()}
+                className="inline-flex items-center gap-2 px-4 py-2.5 rounded-xl bg-[#D4A853] hover:bg-[#E2BA6A] text-[#0B0D11] text-xs font-bold cursor-pointer"
+              >
+                <LogIn className="w-4 h-4" />
+                <span>{lang === 'ar' ? 'تسجيل الدخول عبر Google' : 'Sign in with Google'}</span>
+              </button>
+            )
+          ) : (
+            <div className="flex items-center gap-2">
+              {onSyncNow && (
+                <button
+                  type="button"
+                  disabled={cloudSyncing}
+                  onClick={() => onSyncNow()}
+                  className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-lg bg-emerald-500/15 hover:bg-emerald-500/25 border border-emerald-500/35 text-emerald-300 text-xs font-semibold cursor-pointer disabled:opacity-50"
+                >
+                  <RefreshCw className={`w-3.5 h-3.5 ${cloudSyncing ? 'animate-spin' : ''}`} />
+                  <span>{lang === 'ar' ? 'مزامنة الآن' : 'Sync Now'}</span>
+                </button>
+              )}
+              {onSignOutGoogle && (
+                <button
+                  type="button"
+                  onClick={() => onSignOutGoogle()}
+                  className="inline-flex items-center gap-1.5 px-3 py-2 rounded-lg bg-white/8 hover:bg-white/14 text-gray-200 text-xs font-medium cursor-pointer"
+                >
+                  <LogOut className="w-3.5 h-3.5" />
+                  <span>{lang === 'ar' ? 'خروج' : 'Sign Out'}</span>
+                </button>
+              )}
+            </div>
+          )}
+        </div>
+
+        {cloudUser && (
+          <div className="pt-3 border-t border-white/8 space-y-3">
+            <div className="flex flex-wrap items-center justify-between gap-2 text-xs">
+              <div className="flex items-center gap-2.5">
+                {cloudUser.photoURL && (
+                  <img
+                    src={cloudUser.photoURL}
+                    alt=""
+                    className="w-7 h-7 rounded-full border border-white/15"
+                  />
+                )}
+                <div>
+                  <p className="font-bold text-white">{cloudUser.displayName || cloudUser.email}</p>
+                  {cloudUser.email && <p className="text-[11px] text-gray-400">{cloudUser.email}</p>}
+                </div>
+              </div>
+              <p className="font-mono text-[11px] text-[#D4A853]">
+                {cloudSyncedGamesCount} {lang === 'ar' ? 'مباراة' : 'games'} · {watchlistCount}{' '}
+                {lang === 'ar' ? 'مُتابَع' : 'tracked'} · {playerProfileCount}{' '}
+                {lang === 'ar' ? 'تصنيف' : 'ratings'}
+              </p>
+            </div>
+
+            <div className="flex items-center justify-between p-3 rounded-xl bg-[#0B0D11] border border-white/10">
+              <div>
+                <p className="text-xs font-semibold text-white">
+                  {lang === 'ar'
+                    ? 'مزامنة المباريات والتصنيفات تلقائياً عند فتح التطبيق'
+                    : 'Auto-sync live games & player ratings on startup'}
+                </p>
+                <p className="text-[11px] text-gray-400 mt-0.5">
+                  {lang === 'ar'
+                    ? 'يجلب أحدث مباريات الأساتذة وتصنيفاتهم من Lichess و Chess.com تلقائياً.'
+                    : 'Automatically fetches new games & live ratings for your watchlist on launch.'}
+                </p>
+              </div>
+              <button
+                type="button"
+                role="switch"
+                aria-checked={settings.autoCloudSyncOnBoot !== false}
+                onClick={() => patch({ autoCloudSyncOnBoot: settings.autoCloudSyncOnBoot === false })}
+                className={`relative w-12 h-7 rounded-full transition-colors cursor-pointer shrink-0 ${
+                  settings.autoCloudSyncOnBoot !== false ? 'bg-[#D4A853]' : 'bg-white/15'
+                }`}
+              >
+                <span
+                  className={`absolute top-1 left-1 w-5 h-5 rounded-full bg-[#0B0D11] transition-transform ${
+                    settings.autoCloudSyncOnBoot !== false ? 'translate-x-5' : 'translate-x-0'
+                  }`}
+                />
+              </button>
+            </div>
+          </div>
+        )}
+      </section>
+
+      {/* Live Match-End Notifications & Radar */}
+      <section className="rounded-2xl border border-white/10 bg-[#12151C] p-5 space-y-4">
+        <div className="flex flex-wrap items-center justify-between gap-3">
+          <div className="flex items-start gap-3">
+            <div className="p-2.5 rounded-xl bg-rose-500/15 text-rose-400 shrink-0">
+              <Bell className="w-5 h-5" />
+            </div>
+            <div>
+              <h2 className="text-sm font-bold text-white">
+                {lang === 'ar'
+                  ? 'إشعارات انتهاء المباريات المهمة (رادار البث)'
+                  : 'Live Match-End Notifications & Radar'}
+              </h2>
+              <p className="text-xs text-gray-400 mt-0.5">
+                {lang === 'ar'
+                  ? 'ارسل إشعاراً فورياً عند انتهاء مباراة مهمة للاعبين تتابعهم أو بتصنيف عالمي عالٍ لتصنع عنها فيديو فوراً.'
+                  : 'Get instant alerts when top GM or tracked player games finish so you can create a video right away.'}
+              </p>
+            </div>
+          </div>
+
+          <button
+            type="button"
+            role="switch"
+            aria-checked={settings.matchAlertsEnabled !== false}
+            onClick={() => patch({ matchAlertsEnabled: settings.matchAlertsEnabled === false })}
+            className={`relative w-12 h-7 rounded-full transition-colors cursor-pointer shrink-0 ${
+              settings.matchAlertsEnabled !== false ? 'bg-[#D4A853]' : 'bg-white/15'
+            }`}
+          >
+            <span
+              className={`absolute top-1 left-1 w-5 h-5 rounded-full bg-[#0B0D11] transition-transform ${
+                settings.matchAlertsEnabled !== false ? 'translate-x-5' : 'translate-x-0'
+              }`}
+            />
+          </button>
+        </div>
+
+        <div className="flex flex-wrap items-center gap-2 pt-1">
+          <span className="text-[11px] font-mono px-2.5 py-1 rounded-lg bg-[#0B0D11] border border-white/10 text-gray-300">
+            {lang === 'ar' ? 'حالة الإذن:' : 'Permission:'}{' '}
+            <strong
+              className={
+                notifPermission === 'granted'
+                  ? 'text-emerald-400'
+                  : notifPermission === 'denied'
+                  ? 'text-red-400'
+                  : 'text-amber-300'
+              }
+            >
+              {notifPermission}
+            </strong>
+          </span>
+
+          <button
+            type="button"
+            onClick={async () => {
+              const ok = await requestMatchNotificationPermission();
+              setNotifPermission(await getNotificationPermissionState());
+              if (ok) patch({ matchAlertsEnabled: true });
+            }}
+            className="px-3 py-1.5 rounded-lg bg-[#D4A853] hover:bg-[#E2BA6A] text-[#0B0D11] text-xs font-bold cursor-pointer"
+          >
+            {lang === 'ar' ? 'منح إذن الإشعارات' : 'Enable OS Permission'}
+          </button>
+
+          <button
+            type="button"
+            onClick={async () => {
+              if (notifPermission !== 'granted') {
+                await requestMatchNotificationPermission();
+                setNotifPermission(await getNotificationPermissionState());
+              }
+              await dispatchOsMatchNotification(
+                {
+                  id: `test_${Date.now()}`,
+                  dramaScore: 92,
+                  dramaBadges: ['Checkmate', '2700+ SuperGM'],
+                  reason: lang === 'ar' ? 'جوكيش ضد عبد الستاروف · ELO 2770' : 'Gukesh vs Abdusattorov · ELO 2770',
+                  createdAt: Date.now(),
+                  seen: false,
+                  game: {
+                    id: 'test_gukesh_nodirbek',
+                    title: 'Gukesh D vs Nodirbek Abdusattorov',
+                    white: 'Gukesh D',
+                    black: 'Nodirbek Abdusattorov',
+                    whiteElo: 2783,
+                    blackElo: 2766,
+                    avgElo: 2775,
+                    result: '1-0',
+                    eco: 'C50',
+                    opening: 'Italian Game',
+                    event: 'SuperGM Live Test',
+                    date: '2026.01.01',
+                    year: 2026,
+                    totalPlies: 54,
+                    source: 'lichess_broadcast',
+                    era: 'modern',
+                    tags: ['SuperGM'],
+                    pgn: '[Event "Test"][White "Gukesh D"][Black "Nodirbek Abdusattorov"][Result "1-0"] 1. e4 e5 1-0',
+                  },
+                },
+                lang
+              );
+            }}
+            className="px-3 py-1.5 rounded-lg bg-white/8 hover:bg-white/14 border border-white/10 text-gray-200 text-xs font-medium cursor-pointer"
+          >
+            {lang === 'ar' ? 'إرسال إشعار تجريبي' : 'Send Test Notification'}
+          </button>
+        </div>
+
+        <div className="grid grid-cols-1 sm:grid-cols-2 gap-3 text-xs pt-2 border-t border-white/8">
+          <div>
+            <label className="block text-gray-400 mb-1">
+              {lang === 'ar' ? 'الحد الأدنى لتصنيف التنبيه (ELO)' : 'Min ELO Threshold'}
+            </label>
+            <select
+              value={settings.matchAlertsMinElo ?? 2550}
+              onChange={(e) => patch({ matchAlertsMinElo: Number(e.target.value) })}
+              className="w-full rounded-lg bg-[#0B0D11] border border-white/12 px-3 py-2 text-white"
+            >
+              <option value={0}>{lang === 'ar' ? 'اللاعبون المُراقَبون فقط' : 'Watched Players Only'}</option>
+              <option value={2450}>2450+ IM / GM</option>
+              <option value={2550}>2550+ Top GM</option>
+              <option value={2650}>2650+ Elite</option>
+              <option value={2700}>2700+ SuperGM Only</option>
+            </select>
+          </div>
+
+          <div>
+            <label className="block text-gray-400 mb-1">
+              {lang === 'ar' ? 'معدل فحص الرادار التلقائي' : 'Radar Polling Interval'}
+            </label>
+            <select
+              value={settings.matchRadarIntervalMin ?? 2}
+              onChange={(e) => patch({ matchRadarIntervalMin: Number(e.target.value) })}
+              className="w-full rounded-lg bg-[#0B0D11] border border-white/12 px-3 py-2 text-white"
+            >
+              <option value={1}>{lang === 'ar' ? 'كل دقيقة واحدة' : 'Every 1 minute'}</option>
+              <option value={2}>{lang === 'ar' ? 'كل دقيقتين (مستحسن)' : 'Every 2 minutes (Recommended)'}</option>
+              <option value={5}>{lang === 'ar' ? 'كل 5 دقائق' : 'Every 5 minutes'}</option>
+              <option value={10}>{lang === 'ar' ? 'كل 10 دقائق' : 'Every 10 minutes'}</option>
+            </select>
+          </div>
+        </div>
+
+        <div className="space-y-2.5 text-xs">
+          <div>
+            <label className="block text-gray-400 mb-1">
+              {lang === 'ar'
+                ? 'أسماء اللاعبين المُراقَبين للتنبيه الفوري (مفصولة بفاصلة)'
+                : 'Watched Player Names / Keywords (comma-separated)'}
+            </label>
+            <input
+              type="text"
+              value={settings.matchAlertPlayers ?? getDefaultAlertPlayersString()}
+              onChange={(e) => patch({ matchAlertPlayers: e.target.value })}
+              placeholder={getDefaultAlertPlayersString()}
+              className="w-full rounded-lg bg-[#0B0D11] border border-white/12 px-3 py-2 text-white focus:border-[#D4A853] focus:outline-none"
+            />
+          </div>
+
+          <label className="flex items-center justify-between p-2.5 rounded-lg bg-[#0B0D11] border border-white/10 text-gray-200 cursor-pointer">
+            <span>
+              {lang === 'ar'
+                ? 'تجاهل التعادلات الهادئة السريعة (تحت 18 نقلة بدون إثارة)'
+                : 'Skip quiet quick draws (<18 moves without tactics)'}
+            </span>
+            <input
+              type="checkbox"
+              checked={settings.matchAlertsSkipQuietDraws !== false}
+              onChange={(e) => patch({ matchAlertsSkipQuietDraws: e.target.checked })}
+              className="accent-[#D4A853]"
+            />
+          </label>
+
+          <label className="flex items-center justify-between p-2.5 rounded-lg bg-[#0B0D11] border border-white/10 text-gray-200 cursor-pointer">
+            <span>
+              {lang === 'ar'
+                ? 'المزامنة بالخلفية والعودة الفورية للتطبيق (Android + PWA)'
+                : 'Background PWA sync, daily round check-in & resume catch-up scan'}
+            </span>
+            <input
+              type="checkbox"
+              checked={settings.backgroundRadarSyncEnabled !== false}
+              onChange={(e) => patch({ backgroundRadarSyncEnabled: e.target.checked })}
+              className="accent-[#D4A853]"
+            />
+          </label>
+        </div>
+      </section>
 
       {/* Language & RTL */}
       <section className="rounded-2xl border border-white/10 bg-[#12151C] p-5 space-y-3">

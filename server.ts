@@ -515,11 +515,915 @@ async function startServer() {
     }
   });
 
+  // ---------------------------------------------------------------------------
+  // Live Chess Discovery, Player Ratings Sync & Smart Game Search
+  // ---------------------------------------------------------------------------
+  interface DiscoveryGameItem {
+    id: string;
+    title: string;
+    white: string;
+    black: string;
+    whiteElo: number;
+    blackElo: number;
+    avgElo: number;
+    event: string;
+    date: string;
+    year: number;
+    result: string;
+    eco: string;
+    opening: string;
+    totalPlies: number;
+    source: 'lichess_broadcast' | 'lichess_player' | 'chesscom_player' | 'masters_db';
+    era: 'modern' | 'classic';
+    url?: string;
+    pgn: string;
+    tags: string[];
+  }
+
+  function extractPgnHeader(pgn: string, key: string): string {
+    const re = new RegExp(`\\[${key}\\s+"([^"]*)"\\]`, 'i');
+    const m = pgn.match(re);
+    return m?.[1]?.trim() || '';
+  }
+
+  function estimatePliesFromPgn(pgn: string): number {
+    const body = pgn
+      .replace(/\[[^\]]*\]/g, ' ')
+      .replace(/\{[^}]*\}/g, ' ')
+      .replace(/\([^)]*\)/g, ' ')
+      .replace(/\d+\.{1,3}/g, ' ')
+      .replace(/(1-0|0-1|1\/2-1\/2|\*)/g, ' ')
+      .trim();
+    if (!body) return 0;
+    const tokens = body.split(/\s+/).filter((t) => /^[a-hKQRBNO]/.test(t));
+    return tokens.length;
+  }
+
+  function parsePgnToDiscoveryItem(
+    rawPgn: string,
+    opts: {
+      idPrefix: string;
+      source: DiscoveryGameItem['source'];
+      defaultEvent?: string;
+      url?: string;
+      extraTags?: string[];
+    }
+  ): DiscoveryGameItem | null {
+    const pgn = rawPgn.trim();
+    if (!pgn || pgn.length < 20) return null;
+    const plies = estimatePliesFromPgn(pgn);
+    if (plies < 4) return null;
+
+    const white = extractPgnHeader(pgn, 'White') || 'White';
+    const black = extractPgnHeader(pgn, 'Black') || 'Black';
+    const whiteElo = parseInt(extractPgnHeader(pgn, 'WhiteElo'), 10) || 0;
+    const blackElo = parseInt(extractPgnHeader(pgn, 'BlackElo'), 10) || 0;
+    const ratedCount = (whiteElo > 0 ? 1 : 0) + (blackElo > 0 ? 1 : 0);
+    const avgElo = ratedCount > 0 ? Math.round((whiteElo + blackElo) / ratedCount) : 0;
+    const date = extractPgnHeader(pgn, 'Date') || new Date().toISOString().slice(0, 10);
+    const yearMatch = date.match(/(\d{4})/);
+    const year = yearMatch ? parseInt(yearMatch[1], 10) : new Date().getFullYear();
+    const event = extractPgnHeader(pgn, 'Event') || opts.defaultEvent || 'Tournament Game';
+    const eco = extractPgnHeader(pgn, 'ECO') || 'A00';
+    const opening =
+      extractPgnHeader(pgn, 'Opening') ||
+      extractPgnHeader(pgn, 'ECOUrl').split('/').pop()?.replace(/-/g, ' ') ||
+      'Chess Game';
+    const result = extractPgnHeader(pgn, 'Result') || '*';
+    const era: 'modern' | 'classic' = year >= 2015 ? 'modern' : 'classic';
+    const siteUrl = extractPgnHeader(pgn, 'Site');
+    const url =
+      opts.url ||
+      (siteUrl.startsWith('https://lichess.org/') || siteUrl.startsWith('https://www.chess.com/')
+        ? siteUrl
+        : undefined);
+
+    const hash = crypto
+      .createHash('sha1')
+      .update(`${white}_${black}_${date}_${plies}_${pgn.slice(0, 120)}`)
+      .digest('hex')
+      .slice(0, 12);
+
+    const tags = Array.from(
+      new Set([
+        eco,
+        era,
+        avgElo >= 2700 ? 'SuperGM' : avgElo >= 2500 ? 'GM' : '',
+        ...(opts.extraTags || []),
+      ].filter(Boolean))
+    );
+
+    return {
+      id: `${opts.idPrefix}_${hash}`,
+      title: `${white} vs ${black}`,
+      white,
+      black,
+      whiteElo,
+      blackElo,
+      avgElo,
+      event,
+      date,
+      year,
+      result,
+      eco,
+      opening,
+      totalPlies: plies,
+      source: opts.source,
+      era,
+      url,
+      pgn,
+      tags,
+    };
+  }
+
+  function splitMultiPgnChunks(rawText: string): string[] {
+    return rawText
+      .replace(/\r\n/g, '\n')
+      .trim()
+      .split(/\n(?=\[Event\s+")/g)
+      .map((s) => s.trim())
+      .filter(Boolean);
+  }
+
+  async function fetchBroadcastListServer(limit = 16) {
+    const upstream = await fetch(`https://lichess.org/api/broadcast?nb=${limit}`, {
+      headers: {
+        Accept: 'application/x-ndjson, application/json',
+        'User-Agent': 'SilentMate-Chess-Studio/1.0',
+      },
+      signal: AbortSignal.timeout(9000),
+    });
+    if (!upstream.ok) {
+      throw new Error(`Lichess broadcasts returned ${upstream.status}`);
+    }
+    const text = (await upstream.text()).trim();
+    if (!text) return [];
+    const rawItems: Array<Record<string, unknown>> = [];
+    if (text.startsWith('[')) {
+      const arr = JSON.parse(text) as Array<Record<string, unknown>>;
+      rawItems.push(...arr);
+    } else {
+      for (const line of text.split('\n')) {
+        const clean = line.trim();
+        if (!clean) continue;
+        try {
+          rawItems.push(JSON.parse(clean) as Record<string, unknown>);
+        } catch {
+          // skip malformed line
+        }
+      }
+    }
+
+    return rawItems.map((item) => {
+      const tour = (item.tour as Record<string, unknown> | undefined) || item;
+      const rounds = Array.isArray(item.rounds)
+        ? (item.rounds as Array<Record<string, unknown>>).map((r) => ({
+            id: String(r.id || ''),
+            name: String(r.name || 'Round'),
+            ongoing: Boolean(r.ongoing),
+            finished: Boolean(r.finished),
+            startsAt: typeof r.startsAt === 'number' ? r.startsAt : undefined,
+            url: typeof r.url === 'string' ? r.url : undefined,
+          }))
+        : [];
+      const ongoing = rounds.some((r) => r.ongoing) || Boolean(tour.active);
+      return {
+        id: String(tour.id || ''),
+        name: String(tour.name || 'Live Chess Broadcast'),
+        slug: typeof tour.slug === 'string' ? tour.slug : undefined,
+        tier: typeof tour.tier === 'number' ? tour.tier : undefined,
+        description: typeof tour.description === 'string' ? tour.description : undefined,
+        url: typeof tour.url === 'string' ? tour.url : undefined,
+        ongoing,
+        rounds,
+      };
+    });
+  }
+
+  async function fetchBroadcastRoundGamesServer(
+    roundId: string,
+    tournamentName?: string,
+    maxGames = 30
+  ): Promise<DiscoveryGameItem[]> {
+    const upstream = await fetch(`https://lichess.org/api/broadcast/round/${encodeURIComponent(roundId)}.pgn`, {
+      headers: {
+        Accept: 'application/x-chess-pgn, text/plain',
+        'User-Agent': 'SilentMate-Chess-Studio/1.0',
+      },
+      signal: AbortSignal.timeout(10000),
+    });
+    if (!upstream.ok) {
+      throw new Error(`Broadcast round returned status ${upstream.status}`);
+    }
+    const pgnText = await upstream.text();
+    const chunks = splitMultiPgnChunks(pgnText).slice(0, maxGames * 2);
+    const items: DiscoveryGameItem[] = [];
+    for (const chunk of chunks) {
+      const parsed = parsePgnToDiscoveryItem(chunk, {
+        idPrefix: `bc_${roundId}`,
+        source: 'lichess_broadcast',
+        defaultEvent: tournamentName || 'Official Broadcast',
+        extraTags: ['LiveBroadcast'],
+      });
+      if (parsed) {
+        items.push(parsed);
+        if (items.length >= maxGames) break;
+      }
+    }
+    return items.sort((a, b) => b.avgElo - a.avgElo);
+  }
+
+  async function syncSingleAccountServer(
+    platform: 'lichess' | 'chesscom',
+    username: string,
+    maxGames = 5
+  ): Promise<{
+    profile: {
+      id: string;
+      name: string;
+      platform: 'lichess' | 'chesscom';
+      username: string;
+      title?: string;
+      blitzRating: number;
+      rapidRating: number;
+      bulletRating: number;
+      classicalRating: number;
+      fideRating: number;
+      avatarUrl?: string;
+    } | null;
+    games: DiscoveryGameItem[];
+  }> {
+    if (!/^[a-zA-Z0-9_-]{2,40}$/.test(username)) {
+      return { profile: null, games: [] };
+    }
+
+    if (platform === 'lichess') {
+      const [userRes, gamesRes] = await Promise.all([
+        fetch(`https://lichess.org/api/user/${encodeURIComponent(username)}`, {
+          headers: { Accept: 'application/json', 'User-Agent': 'SilentMate-Chess-Studio/1.0' },
+          signal: AbortSignal.timeout(7000),
+        }),
+        fetch(
+          `https://lichess.org/api/games/user/${encodeURIComponent(username)}?max=${maxGames}&pgnInJson=true&clocks=true&opening=true`,
+          {
+            headers: { Accept: 'application/x-ndjson', 'User-Agent': 'SilentMate-Chess-Studio/1.0' },
+            signal: AbortSignal.timeout(9000),
+          }
+        ),
+      ]);
+
+      let profile: {
+        id: string;
+        name: string;
+        platform: 'lichess' | 'chesscom';
+        username: string;
+        title?: string;
+        blitzRating: number;
+        rapidRating: number;
+        bulletRating: number;
+        classicalRating: number;
+        fideRating: number;
+        avatarUrl?: string;
+      } | null = null;
+
+      if (userRes.ok) {
+        const u = (await userRes.json()) as {
+          username?: string;
+          title?: string;
+          profile?: { firstName?: string; lastName?: string; fideRating?: number };
+          perfs?: Record<string, { rating?: number }>;
+        };
+        const fullName = [u.profile?.firstName, u.profile?.lastName].filter(Boolean).join(' ').trim();
+        profile = {
+          id: `lichess_${username.toLowerCase()}`,
+          name: fullName || u.username || username,
+          platform: 'lichess',
+          username: u.username || username,
+          title: u.title,
+          blitzRating: u.perfs?.blitz?.rating || 0,
+          rapidRating: u.perfs?.rapid?.rating || 0,
+          bulletRating: u.perfs?.bullet?.rating || 0,
+          classicalRating: u.perfs?.classical?.rating || 0,
+          fideRating: u.profile?.fideRating || 0,
+        };
+      }
+
+      const games: DiscoveryGameItem[] = [];
+      if (gamesRes.ok) {
+        const ndjson = await gamesRes.text();
+        for (const line of ndjson.split('\n')) {
+          const clean = line.trim();
+          if (!clean) continue;
+          try {
+            const g = JSON.parse(clean) as { id?: string; pgn?: string; speed?: string };
+            if (!g.pgn) continue;
+            const parsed = parsePgnToDiscoveryItem(g.pgn, {
+              idPrefix: `li_${g.id || username}`,
+              source: 'lichess_player',
+              url: g.id ? `https://lichess.org/${g.id}` : undefined,
+              extraTags: [g.speed || 'lichess'],
+            });
+            if (parsed) games.push(parsed);
+          } catch {
+            // skip line
+          }
+        }
+      }
+      return { profile, games };
+    }
+
+    // Chess.com
+    const lower = username.toLowerCase();
+    const [playerRes, statsRes, archivesRes] = await Promise.all([
+      fetch(`https://api.chess.com/pub/player/${encodeURIComponent(lower)}`, {
+        headers: { Accept: 'application/json', 'User-Agent': 'SilentMate-Chess-Studio/1.0' },
+        signal: AbortSignal.timeout(7000),
+      }),
+      fetch(`https://api.chess.com/pub/player/${encodeURIComponent(lower)}/stats`, {
+        headers: { Accept: 'application/json', 'User-Agent': 'SilentMate-Chess-Studio/1.0' },
+        signal: AbortSignal.timeout(7000),
+      }),
+      fetch(`https://api.chess.com/pub/player/${encodeURIComponent(lower)}/games/archives`, {
+        headers: { Accept: 'application/json', 'User-Agent': 'SilentMate-Chess-Studio/1.0' },
+        signal: AbortSignal.timeout(7000),
+      }),
+    ]);
+
+    let profile: {
+      id: string;
+      name: string;
+      platform: 'lichess' | 'chesscom';
+      username: string;
+      title?: string;
+      blitzRating: number;
+      rapidRating: number;
+      bulletRating: number;
+      classicalRating: number;
+      fideRating: number;
+      avatarUrl?: string;
+    } | null = null;
+
+    if (playerRes.ok) {
+      const p = (await playerRes.json()) as {
+        username?: string;
+        name?: string;
+        title?: string;
+        avatar?: string;
+      };
+      const st = statsRes.ok
+        ? ((await statsRes.json()) as {
+            chess_blitz?: { last?: { rating?: number } };
+            chess_rapid?: { last?: { rating?: number } };
+            chess_bullet?: { last?: { rating?: number } };
+            fide?: number;
+          })
+        : {};
+      profile = {
+        id: `chesscom_${lower}`,
+        name: p.name || p.username || username,
+        platform: 'chesscom',
+        username: p.username || username,
+        title: p.title,
+        blitzRating: st.chess_blitz?.last?.rating || 0,
+        rapidRating: st.chess_rapid?.last?.rating || 0,
+        bulletRating: st.chess_bullet?.last?.rating || 0,
+        classicalRating: 0,
+        fideRating: st.fide || 0,
+        avatarUrl: p.avatar,
+      };
+    }
+
+    const games: DiscoveryGameItem[] = [];
+    if (archivesRes.ok) {
+      const archJson = (await archivesRes.json()) as { archives?: string[] };
+      const latestUrl = (archJson.archives || []).slice(-1)[0];
+      if (latestUrl) {
+        const monthRes = await fetch(latestUrl, {
+          headers: { Accept: 'application/json', 'User-Agent': 'SilentMate-Chess-Studio/1.0' },
+          signal: AbortSignal.timeout(8000),
+        });
+        if (monthRes.ok) {
+          const mj = (await monthRes.json()) as {
+            games?: Array<{ url?: string; pgn?: string; time_class?: string }>;
+          };
+          for (const g of [...(mj.games || [])].reverse()) {
+            if (!g.pgn) continue;
+            const parsed = parsePgnToDiscoveryItem(g.pgn, {
+              idPrefix: `cc_${g.url?.split('/').pop() || lower}`,
+              source: 'chesscom_player',
+              url: g.url,
+              extraTags: [g.time_class || 'chesscom'],
+            });
+            if (parsed) {
+              games.push(parsed);
+              if (games.length >= maxGames) break;
+            }
+          }
+        }
+      }
+    }
+
+    return { profile, games };
+  }
+
+  app.get('/api/discovery/broadcasts', async (_req, res) => {
+    res.setHeader('Access-Control-Allow-Origin', '*');
+    try {
+      const tournaments = await fetchBroadcastListServer(16);
+      return res.json({ tournaments });
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : 'Failed to load live broadcasts.';
+      return res.status(502).json({ error: msg, tournaments: [] });
+    }
+  });
+
+  app.get('/api/discovery/broadcast-round', async (req, res) => {
+    res.setHeader('Access-Control-Allow-Origin', '*');
+    try {
+      const roundId = typeof req.query.roundId === 'string' ? req.query.roundId.trim() : '';
+      const tournamentName =
+        typeof req.query.tournament === 'string' ? req.query.tournament.slice(0, 120) : undefined;
+      if (!/^[a-zA-Z0-9_-]{4,24}$/.test(roundId)) {
+        return res.status(400).json({ error: 'Valid roundId is required.' });
+      }
+      const games = await fetchBroadcastRoundGamesServer(roundId, tournamentName, 32);
+      return res.json({ roundId, games });
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : 'Failed to fetch broadcast round.';
+      return res.status(502).json({ error: msg, games: [] });
+    }
+  });
+
+  app.post('/api/discovery/sync-players', async (req, res) => {
+    res.setHeader('Access-Control-Allow-Origin', '*');
+    try {
+      const rawAccounts = (Array.isArray(req.body?.accounts) ? req.body.accounts : []) as unknown[];
+      const maxPerPlayer = Math.min(8, Math.max(1, Number(req.body?.maxPerPlayer) || 4));
+      const accounts: Array<{ platform: 'lichess' | 'chesscom'; username: string }> = rawAccounts
+        .slice(0, 8)
+        .filter(
+          (a: unknown): a is { platform: 'lichess' | 'chesscom'; username: string } =>
+            Boolean(a) &&
+            typeof a === 'object' &&
+            ((a as { platform?: string }).platform === 'lichess' ||
+              (a as { platform?: string }).platform === 'chesscom') &&
+            typeof (a as { username?: string }).username === 'string'
+        );
+
+      const results = await Promise.allSettled(
+        accounts.map((acc) => syncSingleAccountServer(acc.platform, acc.username.trim(), maxPerPlayer))
+      );
+
+      const profiles: unknown[] = [];
+      const games: DiscoveryGameItem[] = [];
+      const seenIds = new Set<string>();
+
+      for (const r of results) {
+        if (r.status === 'fulfilled') {
+          if (r.value.profile) profiles.push(r.value.profile);
+          for (const g of r.value.games) {
+            if (!seenIds.has(g.id)) {
+              seenIds.add(g.id);
+              games.push(g);
+            }
+          }
+        }
+      }
+
+      games.sort((a, b) => (b.year - a.year) || (b.avgElo - a.avgElo));
+      return res.json({ profiles, games });
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : 'Failed to sync players.';
+      return res.status(500).json({ error: msg, profiles: [], games: [] });
+    }
+  });
+
+  const OPENING_FEN_MAP: Array<{ keywords: string[]; fen: string; label: string }> = [
+    {
+      keywords: ['najdorf', 'ناجدورف', 'نجدورف'],
+      fen: 'rnbqkb1r/1p2pppp/p2p1n2/8/3NP3/2N5/PPP2PPP/R1BQKB1R w KQkq - 0 6',
+      label: 'Sicilian Najdorf',
+    },
+    {
+      keywords: ['sicilian', 'صقلي', 'سيسيليان'],
+      fen: 'rnbqkbnr/pp1ppppp/8/2p5/4P3/8/PPPP1PPP/RNBQKBNR w KQkq - 0 2',
+      label: 'Sicilian Defense',
+    },
+    {
+      keywords: ['italian', 'إيطالي', 'ايطالي'],
+      fen: 'r1bqkbnr/pppp1ppp/2n5/4p3/2B1P3/5N2/PPPP1PPP/RNBQK2R b KQkq - 3 3',
+      label: 'Italian Game',
+    },
+    {
+      keywords: ['ruy lopez', 'spanish', 'روي لوبيز', 'إسباني', 'اسباني'],
+      fen: 'r1bqkbnr/pppp1ppp/2n5/1B2p3/4P3/5N2/PPPP1PPP/RNBQK2R b KQkq - 3 3',
+      label: 'Ruy Lopez',
+    },
+    {
+      keywords: ['queen\'s gambit', 'queens gambit', 'غامبت الملكة', 'مناورة الملكة'],
+      fen: 'rnbqkbnr/ppp1pppp/8/3p4/2PP4/8/PP2PPPP/RNBQKBNR b KQkq - 0 2',
+      label: "Queen's Gambit",
+    },
+    {
+      keywords: ['king\'s indian', 'kings indian', 'الهندي الملكي'],
+      fen: 'rnbqkb1r/pppppp1p/5np1/8/2PP4/2N5/PP2PPPP/R1BQKBNR w KQkq - 0 4',
+      label: "King's Indian Defense",
+    },
+    {
+      keywords: ['caro', 'كارو', 'كاروكان'],
+      fen: 'rnbqkbnr/pp1ppppp/2p5/8/4P3/8/PPPP1PPP/RNBQKBNR w KQkq - 0 2',
+      label: 'Caro-Kann Defense',
+    },
+    {
+      keywords: ['french', 'فرنسي'],
+      fen: 'rnbqkbnr/pppp1ppp/4p3/8/4P3/8/PPPP1PPP/RNBQKBNR w KQkq - 0 2',
+      label: 'French Defense',
+    },
+    {
+      keywords: ['london', 'لندن'],
+      fen: 'rnbqkb1r/ppp1pppp/5n2/3p4/3P1B2/5N2/PPP1PPPP/RN1QKB1R b KQkq - 3 3',
+      label: 'London System',
+    },
+  ];
+
+  const PLAYER_ALIAS_MAP: Array<{
+    terms: string[];
+    canonical: string;
+    lichess?: string;
+    chesscom?: string;
+  }> = [
+    { terms: ['كارلسن', 'ماغنوس', 'ماجنوس', 'carlsen', 'magnus', 'drnykterstein'], canonical: 'Carlsen', lichess: 'DrNykterstein', chesscom: 'MagnusCarlsen' },
+    { terms: ['هيكارو', 'ناكامورا', 'hikaru', 'nakamura'], canonical: 'Nakamura', lichess: 'Hikaru', chesscom: 'Hikaru' },
+    { terms: ['فيروزجا', 'علي رضا', 'firouzja', 'alireza'], canonical: 'Firouzja', lichess: 'Firouzja2003', chesscom: 'Firouzja2003' },
+    { terms: ['كاروانا', 'فابيانو', 'caruana', 'fabiano'], canonical: 'Caruana', lichess: 'FabianoCaruana', chesscom: 'FabianoCaruana' },
+    { terms: ['جوكيش', 'غوكيش', 'gukesh'], canonical: 'Gukesh', lichess: 'GukeshD', chesscom: 'GukeshDommaraju' },
+    { terms: ['نوديربيك', 'عبدالساتوروف', 'nodirbek', 'abdusattorov'], canonical: 'Abdusattorov', lichess: 'ChessWarrior7197', chesscom: 'NodirbekAbdusattorov' },
+    { terms: ['كاسباروف', 'غاري', 'kasparov', 'garry'], canonical: 'Kasparov' },
+    { terms: ['فيشر', 'بوبي', 'fischer', 'bobby'], canonical: 'Fischer' },
+    { terms: ['تال', 'ميخائيل تال', 'tal', 'mikhail tal'], canonical: 'Tal' },
+    { terms: ['كاربوف', 'أناتولي', 'اناطولي', 'karpov'], canonical: 'Karpov' },
+    { terms: ['أناند', 'اناند', 'فيشواناثان', 'anand'], canonical: 'Anand' },
+    { terms: ['أليخين', 'اليخين', 'alekhine'], canonical: 'Alekhine' },
+    { terms: ['مورفي', 'بول مورفي', 'morphy'], canonical: 'Morphy' },
+    { terms: ['ديب بلو', 'deep blue'], canonical: 'Deep Blue' },
+    { terms: ['نيفو', 'نيبومنياتشي', 'nepomniachtchi', 'nepo'], canonical: 'Nepomniachtchi', lichess: 'lachesisQ' },
+    { terms: ['دينغ', 'ليرين', 'ding'], canonical: 'Ding' },
+  ];
+
+  app.post('/api/discovery/smart-search', async (req, res) => {
+    res.setHeader('Access-Control-Allow-Origin', '*');
+    try {
+      const rawQuery = typeof req.body?.query === 'string' ? req.body.query.trim().slice(0, 220) : '';
+      const era =
+        req.body?.era === 'modern' || req.body?.era === 'classic' ? req.body.era : 'all';
+      const minElo = Math.max(0, Math.min(3500, Number(req.body?.minElo) || 0));
+      const maxPlies = Math.max(0, Math.min(400, Number(req.body?.maxPlies) || 0));
+      const sourceFilter =
+        req.body?.sourceFilter === 'broadcasts' ||
+        req.body?.sourceFilter === 'masters' ||
+        req.body?.sourceFilter === 'players'
+          ? req.body.sourceFilter
+          : 'all';
+      const watchlist = Array.isArray(req.body?.watchlist)
+        ? (req.body.watchlist as Array<{ platform: 'lichess' | 'chesscom'; username: string }>).slice(0, 6)
+        : [];
+
+      const qLower = rawQuery.toLowerCase();
+      const matchedPlayers = PLAYER_ALIAS_MAP.filter((p) =>
+        p.terms.some((term) => qLower.includes(term.toLowerCase()))
+      );
+      const matchedOpening = OPENING_FEN_MAP.find((op) =>
+        op.keywords.some((kw) => qLower.includes(kw.toLowerCase()))
+      );
+
+      // Optional Gemini query interpretation when configured (fast 4s timeout)
+      let aiSearchHints: {
+        playerTerms?: string[];
+        openingFen?: string;
+        preferModern?: boolean;
+        preferClassic?: boolean;
+      } = {};
+      const apiKeys = getConfiguredGeminiKeys();
+      if (apiKeys.length > 0 && rawQuery.length >= 3) {
+        try {
+          const ai = getStoryClientForKey(apiKeys[0]);
+          const aiResp = await Promise.race([
+            ai.models.generateContent({
+              model: 'gemini-3.1-flash-lite',
+              contents: `Parse this chess game request into search hints: "${rawQuery}"`,
+              config: {
+                systemInstruction:
+                  'Extract English surname(s) of any chess players mentioned, whether modern (>=2015) or classic (<2015) era is implied, and optional opening ECO/FEN if an opening is requested. Keep JSON compact.',
+                responseMimeType: 'application/json',
+                responseSchema: {
+                  type: Type.OBJECT,
+                  properties: {
+                    playerTerms: { type: Type.ARRAY, items: { type: Type.STRING } },
+                    era: { type: Type.STRING },
+                  },
+                },
+              },
+            }),
+            waitMs(3500).then(() => null),
+          ]);
+          if (aiResp && 'text' in aiResp && aiResp.text) {
+            const parsed = JSON.parse(aiResp.text) as { playerTerms?: string[]; era?: string };
+            aiSearchHints = {
+              playerTerms: Array.isArray(parsed.playerTerms) ? parsed.playerTerms : [],
+              preferModern: parsed.era === 'modern',
+              preferClassic: parsed.era === 'classic',
+            };
+          }
+        } catch {
+          // Optional enhancement; ignore errors cleanly
+        }
+      }
+
+      const effectiveEra =
+        era !== 'all'
+          ? era
+          : aiSearchHints.preferClassic || /قديم|تاريخ|كلاسيك|أسطوري|classic|historical|19\d\d|18\d\d/i.test(rawQuery)
+          ? 'classic'
+          : aiSearchHints.preferModern || /حديث|اليوم|بطولة|مباشر|modern|recent|202\d|live/i.test(rawQuery)
+          ? 'modern'
+          : 'all';
+
+      const jobs: Array<Promise<DiscoveryGameItem[]>> = [];
+
+      // 1. Live Lichess Broadcast top rounds
+      if (sourceFilter === 'all' || sourceFilter === 'broadcasts') {
+        jobs.push(
+          (async () => {
+            const tours = await fetchBroadcastListServer(8);
+            const activeRounds: Array<{ roundId: string; tourName: string }> = [];
+            for (const tour of tours) {
+              const targetRound =
+                tour.rounds.find((r) => r.ongoing) ||
+                [...tour.rounds].reverse().find((r) => r.finished) ||
+                tour.rounds[0];
+              if (targetRound?.id) {
+                activeRounds.push({ roundId: targetRound.id, tourName: tour.name });
+              }
+              if (activeRounds.length >= 2) break;
+            }
+            const roundLists = await Promise.allSettled(
+              activeRounds.map((ar) => fetchBroadcastRoundGamesServer(ar.roundId, ar.tourName, 16))
+            );
+            return roundLists.flatMap((r) => (r.status === 'fulfilled' ? r.value : []));
+          })().catch(() => [])
+        );
+      }
+
+      // 2. Player Accounts (matched GMs + user watchlist)
+      if (sourceFilter === 'all' || sourceFilter === 'players') {
+        const accountsToFetch: Array<{ platform: 'lichess' | 'chesscom'; username: string }> = [];
+        for (const p of matchedPlayers) {
+          if (p.lichess) accountsToFetch.push({ platform: 'lichess', username: p.lichess });
+          else if (p.chesscom) accountsToFetch.push({ platform: 'chesscom', username: p.chesscom });
+        }
+        for (const w of watchlist) {
+          if (
+            !accountsToFetch.some(
+              (a) => a.platform === w.platform && a.username.toLowerCase() === w.username.toLowerCase()
+            )
+          ) {
+            accountsToFetch.push(w);
+          }
+        }
+        const capped = accountsToFetch.slice(0, 4);
+        if (capped.length > 0) {
+          jobs.push(
+            (async () => {
+              const resList = await Promise.allSettled(
+                capped.map((acc) => syncSingleAccountServer(acc.platform, acc.username, 5))
+              );
+              return resList.flatMap((r) => (r.status === 'fulfilled' ? r.value.games : []));
+            })().catch(() => [])
+          );
+        }
+      }
+
+      // 3. Lichess Masters OTB Explorer
+      if (sourceFilter === 'all' || sourceFilter === 'masters') {
+        jobs.push(
+          (async () => {
+            const fen =
+              matchedOpening?.fen ||
+              'rnbqkbnr/pppppppp/8/8/4P3/8/PPPP1PPP/RNBQKBNR b KQkq - 0 1';
+            const expUrl = `https://explorer.lichess.ovh/masters?fen=${encodeURIComponent(fen)}&topGames=8`;
+            const expRes = await fetch(expUrl, {
+              headers: { Accept: 'application/json', 'User-Agent': 'SilentMate-Chess-Studio/1.0' },
+              signal: AbortSignal.timeout(7000),
+            });
+            if (!expRes.ok) return [];
+            const expData = (await expRes.json()) as {
+              topGames?: Array<{
+                id: string;
+                winner?: string;
+                white?: { name?: string; rating?: number };
+                black?: { name?: string; rating?: number };
+                year?: number;
+                month?: string;
+              }>;
+            };
+            const top = (expData.topGames || []).slice(0, 6);
+            const pgnResults = await Promise.allSettled(
+              top.map(async (tg) => {
+                const pRes = await fetch(
+                  `https://lichess.org/game/export/${encodeURIComponent(tg.id)}?clocks=false&evals=false`,
+                  {
+                    headers: { Accept: 'application/x-chess-pgn, text/plain', 'User-Agent': 'SilentMate-Chess-Studio/1.0' },
+                    signal: AbortSignal.timeout(6000),
+                  }
+                );
+                if (!pRes.ok) return null;
+                const pgn = await pRes.text();
+                return parsePgnToDiscoveryItem(pgn, {
+                  idPrefix: `mast_${tg.id}`,
+                  source: 'masters_db',
+                  url: `https://lichess.org/${tg.id}`,
+                  extraTags: [matchedOpening?.label || 'MastersOTB'],
+                });
+              })
+            );
+            return pgnResults
+              .filter(
+                (r): r is PromiseFulfilledResult<DiscoveryGameItem | null> =>
+                  r.status === 'fulfilled' && r.value !== null
+              )
+              .map((r) => r.value!);
+          })().catch(() => [])
+        );
+      }
+
+      const settled = await Promise.allSettled(jobs);
+      const allGames: DiscoveryGameItem[] = [];
+      const seenIds = new Set<string>();
+      for (const s of settled) {
+        if (s.status === 'fulfilled') {
+          for (const g of s.value) {
+            if (!seenIds.has(g.id)) {
+              seenIds.add(g.id);
+              allGames.push(g);
+            }
+          }
+        }
+      }
+
+      const searchTokens = Array.from(
+        new Set([
+          ...matchedPlayers.map((p) => p.canonical.toLowerCase()),
+          ...(aiSearchHints.playerTerms || []).map((s) => s.toLowerCase()),
+          ...String(qLower)
+            .split(/\s+/)
+            .filter((w: string) => w.length >= 3 && !/[\u0600-\u06FF]/.test(w)),
+        ])
+      );
+
+      const scored = allGames
+        .filter((g) => {
+          if (effectiveEra !== 'all' && g.era !== effectiveEra) return false;
+          if (minElo > 0 && g.avgElo > 0 && g.avgElo < minElo) return false;
+          if (maxPlies > 0 && g.totalPlies > maxPlies) return false;
+          return true;
+        })
+        .map((g) => {
+          let score = 0;
+          const haystack = `${g.white} ${g.black} ${g.event} ${g.opening} ${g.eco} ${g.tags.join(' ')}`.toLowerCase();
+          for (const tok of searchTokens) {
+            if (haystack.includes(tok)) score += 25;
+          }
+          if (matchedOpening && haystack.includes(matchedOpening.label.split(' ')[0].toLowerCase())) {
+            score += 15;
+          }
+          if (g.result === '1-0' || g.result === '0-1') score += 5;
+          if (g.avgElo >= 2700) score += 10;
+          else if (g.avgElo >= 2500) score += 6;
+          if (g.source === 'lichess_broadcast') score += 4;
+          return { g, score };
+        })
+        .sort((a, b) => (b.score - a.score) || (b.g.avgElo - a.g.avgElo) || (b.g.year - a.g.year))
+        .slice(0, 30)
+        .map((x) => x.g);
+
+      return res.json({
+        games: scored,
+        detectedPlayers: matchedPlayers.map((p) => p.canonical),
+        detectedOpening: matchedOpening?.label || null,
+        effectiveEra,
+      });
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : 'Smart search failed.';
+      return res.status(500).json({ error: msg, games: [] });
+    }
+  });
+
+  app.post('/api/discovery/recent-finished', async (req, res) => {
+    res.setHeader('Access-Control-Allow-Origin', '*');
+    try {
+      const minElo = Math.max(0, Math.min(3500, Number(req.body?.minElo) || 0));
+      const watchlist = (
+        Array.isArray(req.body?.watchlist) ? req.body.watchlist : []
+      ) as Array<{ platform: 'lichess' | 'chesscom'; username: string }>;
+
+      const tours = await fetchBroadcastListServer(10).catch(() => []);
+      const candidateRounds: Array<{ roundId: string; tourName: string }> = [];
+      for (const tour of tours) {
+        // Grab ongoing round (contains finished boards from today's round) + latest finished round
+        const activeOrLatest =
+          tour.rounds.find((r) => r.ongoing) ||
+          [...tour.rounds].reverse().find((r) => r.finished) ||
+          tour.rounds[tour.rounds.length - 1];
+        if (activeOrLatest?.id) {
+          candidateRounds.push({ roundId: activeOrLatest.id, tourName: tour.name });
+        }
+        if (candidateRounds.length >= 4) break;
+      }
+
+      const roundJobs = candidateRounds.map((cr) =>
+        fetchBroadcastRoundGamesServer(cr.roundId, cr.tourName, 20)
+      );
+      const playerJobs = watchlist
+        .slice(0, 5)
+        .filter(
+          (w) =>
+            w &&
+            (w.platform === 'lichess' || w.platform === 'chesscom') &&
+            typeof w.username === 'string'
+        )
+        .map((w) => syncSingleAccountServer(w.platform, w.username.trim(), 3));
+
+      const [roundSettled, playerSettled] = await Promise.all([
+        Promise.allSettled(roundJobs),
+        Promise.allSettled(playerJobs),
+      ]);
+
+      const collected: DiscoveryGameItem[] = [];
+      const seen = new Set<string>();
+      for (const r of roundSettled) {
+        if (r.status === 'fulfilled') {
+          for (const g of r.value) {
+            if (g.result === '*' || g.totalPlies < 8) continue;
+            if (!seen.has(g.id)) {
+              seen.add(g.id);
+              collected.push(g);
+            }
+          }
+        }
+      }
+      for (const p of playerSettled) {
+        if (p.status === 'fulfilled') {
+          for (const g of p.value.games) {
+            if (g.result === '*' || g.totalPlies < 8) continue;
+            if (!seen.has(g.id)) {
+              seen.add(g.id);
+              collected.push(g);
+            }
+          }
+        }
+      }
+
+      const filtered = collected
+        .filter((g) => (minElo > 0 && g.avgElo > 0 ? g.avgElo >= minElo : minElo === 0 || g.avgElo === 0))
+        .sort((a, b) => (b.year - a.year) || (b.avgElo - a.avgElo))
+        .slice(0, 30);
+
+      return res.json({ games: filtered });
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : 'Failed to poll finished matches.';
+      return res.status(500).json({ error: msg, games: [] });
+    }
+  });
+
   app.options('/api/tts', (_req, res) => {
     res.setHeader('Access-Control-Allow-Origin', '*');
     res.setHeader('Access-Control-Allow-Methods', 'POST, OPTIONS');
     res.setHeader('Access-Control-Allow-Headers', 'Content-Type');
     return res.sendStatus(204);
+  });
+
+  app.get('/api/discovery/opening-explorer', async (req, res) => {
+    res.setHeader('Access-Control-Allow-Origin', '*');
+    try {
+      const fen = typeof req.query?.fen === 'string' ? req.query.fen.trim() : '';
+      if (!fen) {
+        return res.status(400).json({ error: 'FEN query parameter is required.' });
+      }
+      const explorerRes = await fetch(
+        `https://explorer.lichess.ovh/masters?fen=${encodeURIComponent(fen)}&moves=5&topGames=0`,
+        {
+          headers: { Accept: 'application/json' },
+          signal: AbortSignal.timeout(7000),
+        }
+      );
+      if (!explorerRes.ok) {
+        return res.status(502).json({ error: 'Upstream opening explorer unavailable.' });
+      }
+      const data = await explorerRes.json();
+      return res.json(data);
+    } catch {
+      return res.status(502).json({ error: 'Opening explorer request failed.' });
+    }
   });
 
   // Server-side AI Chess Voiceover TTS (Gemini 3.8 Flash Lite TTS)

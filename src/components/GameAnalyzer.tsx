@@ -9,20 +9,25 @@ import {
   Clapperboard,
   Copy,
   Cpu,
+  Download,
   FlipVertical2,
   GitBranch,
+  Monitor,
   Pause,
   Play,
   Redo2,
   RotateCcw,
+  Sparkles,
   Undo2,
   X,
 } from 'lucide-react';
 import { BOARD_THEMES, PIECE_THEMES } from '../data/themesAndTemplates';
 import type { Translations } from '../i18n/translations';
+import { downloadAnnotatedPgn } from '../services/annotatedPgnService';
 import { playLiveMoveSound } from '../services/audioMixerService';
 import { buildParsedGameFromMoves, evalToWhitePercent, formatEval } from '../services/chessService';
 import { computeGameAnalysisSummary } from '../services/moveExplanationService';
+import { detectOpeningNovelty, type NoveltyDetectionResult } from '../services/openingNoveltyService';
 import { StockfishEngine, analyzeFullGameWithStockfish } from '../services/stockfishService';
 import type {
   AppSettings,
@@ -38,6 +43,7 @@ import type {
 import { GameSummaryReport } from './GameSummaryReport';
 import { InteractiveChessboard } from './InteractiveChessboard';
 import { CLASSIFICATION_META, MoveAnalysisCard } from './MoveAnalysisCard';
+import { ObsLiveOverlayModal } from './ObsLiveOverlayModal';
 
 interface GameAnalyzerProps {
   t: Translations;
@@ -166,6 +172,9 @@ export const GameAnalyzer: React.FC<GameAnalyzerProps> = ({
   const [fullProgress, setFullProgress] = useState(0);
   const fullAbortRef = useRef<AbortController | null>(null);
   const [copiedNotice, setCopiedNotice] = useState<string | null>(null);
+  const [noveltyLoading, setNoveltyLoading] = useState(false);
+  const [noveltyResult, setNoveltyResult] = useState<NoveltyDetectionResult | null>(null);
+  const [obsOverlayOpen, setObsOverlayOpen] = useState(false);
 
   useEffect(() => {
     setPlyIndex(game.moves.length);
@@ -173,6 +182,7 @@ export const GameAnalyzer: React.FC<GameAnalyzerProps> = ({
     setVariationState(null);
     setComparingBest(false);
     setAutoPlaying(false);
+    setNoveltyResult(null);
   }, [game.id]);
 
   // Reset compare mode if moving away or move doesn't support comparison
@@ -751,6 +761,25 @@ export const GameAnalyzer: React.FC<GameAnalyzerProps> = ({
     setTimeout(() => setCopiedNotice(null), 1800);
   };
 
+  const handleDetectNovelty = async () => {
+    if (noveltyLoading || game.moves.length < 4) return;
+    setNoveltyLoading(true);
+    try {
+      const res = await detectOpeningNovelty(game, { lang });
+      setNoveltyResult(res);
+      if (res.found && res.noveltyPly) {
+        onGameChange({
+          ...game,
+          noveltyPly: res.noveltyPly,
+          noveltySan: res.noveltySan,
+        });
+        jumpToPly(res.noveltyPly);
+      }
+    } finally {
+      setNoveltyLoading(false);
+    }
+  };
+
   const hoveredGraphMove =
     hoveredGraphPly && hoveredGraphPly > 0 ? game.moves[hoveredGraphPly - 1] : undefined;
 
@@ -1143,8 +1172,77 @@ export const GameAnalyzer: React.FC<GameAnalyzerProps> = ({
               <span>{t.actions.copyPgn}</span>
             </button>
 
+            <button
+              type="button"
+              onClick={() => {
+                downloadAnnotatedPgn(game, { lang }).catch(() => {});
+                setCopiedNotice(lang === 'ar' ? 'تم تصدير PGN المُعلَّق' : 'Annotated PGN Exported');
+                setTimeout(() => setCopiedNotice(null), 1800);
+              }}
+              className="inline-flex items-center gap-1.5 px-3 py-2.5 rounded-lg bg-emerald-500/15 hover:bg-emerald-500/25 border border-emerald-500/30 text-xs font-semibold text-emerald-300 whitespace-nowrap cursor-pointer"
+            >
+              <Download className="w-3.5 h-3.5" />
+              <span>{lang === 'ar' ? 'PGN مُعلَّق' : 'Annotated PGN'}</span>
+            </button>
+
+            <button
+              type="button"
+              disabled={noveltyLoading || game.moves.length < 4}
+              onClick={handleDetectNovelty}
+              className="inline-flex items-center gap-1.5 px-3 py-2.5 rounded-lg bg-amber-500/15 hover:bg-amber-500/25 border border-amber-500/35 text-xs font-semibold text-amber-300 whitespace-nowrap cursor-pointer disabled:opacity-45"
+            >
+              <Sparkles className="w-3.5 h-3.5" />
+              <span>
+                {noveltyLoading
+                  ? lang === 'ar'
+                    ? 'جاري الكشف...'
+                    : 'Scanning...'
+                  : lang === 'ar'
+                  ? 'كشف النقلة الجديدة (TN)'
+                  : 'Detect Novelty'}
+              </span>
+            </button>
+
+            <button
+              type="button"
+              onClick={() => setObsOverlayOpen(true)}
+              className="inline-flex items-center gap-1.5 px-3 py-2.5 rounded-lg bg-sky-500/15 hover:bg-sky-500/25 border border-sky-500/35 text-xs font-semibold text-sky-300 whitespace-nowrap cursor-pointer"
+            >
+              <Monitor className="w-3.5 h-3.5" />
+              <span>{lang === 'ar' ? 'بث OBS' : 'OBS Overlay'}</span>
+            </button>
+
             {copiedNotice && <span className="text-xs text-emerald-400 font-medium">{copiedNotice}</span>}
           </div>
+
+          {noveltyResult && (
+            <div className="rounded-xl border border-[#D4A853]/35 bg-[#D4A853]/10 px-3.5 py-2.5 flex items-center justify-between gap-2 text-xs">
+              <div className="space-y-0.5">
+                <p className="font-bold text-[#D4A853]">
+                  {noveltyResult.found
+                    ? lang === 'ar'
+                      ? '⚡ نقلة نظرية جديدة (Lichess Masters)'
+                      : '⚡ Opening Novelty Detected (Lichess Masters)'
+                    : lang === 'ar'
+                    ? 'نتيجة فحص الافتتاحية'
+                    : 'Opening Theory Scan'}
+                </p>
+                <p className="text-gray-200">
+                  {lang === 'ar' ? noveltyResult.summaryAr : noveltyResult.summaryEn}
+                </p>
+              </div>
+              {noveltyResult.found && noveltyResult.noveltyPly && (
+                <button
+                  type="button"
+                  onClick={() => jumpToPly(noveltyResult.noveltyPly!)}
+                  className="px-2.5 py-1 rounded-lg bg-[#D4A853] text-[#0B0D11] text-[11px] font-bold shrink-0 cursor-pointer"
+                >
+                  {noveltyResult.noveltyMoveNumber}
+                  {noveltyResult.noveltyColor === 'w' ? '.' : '...'} {noveltyResult.noveltySan}
+                </button>
+              )}
+            </div>
+          )}
 
           {/* Live Stockfish 19 Panel */}
           <div className="rounded-2xl border border-white/10 bg-[#12151C] p-4 space-y-3">
@@ -1431,7 +1529,17 @@ export const GameAnalyzer: React.FC<GameAnalyzerProps> = ({
                             isActive ? 'bg-[#D4A853]/20 text-[#D4A853] font-bold' : 'text-gray-200 hover:bg-white/6'
                           }`}
                         >
-                          <span>{m.san}</span>
+                          <span className="inline-flex items-center gap-1">
+                            <span>{m.san}</span>
+                            {game.noveltyPly === m.ply && (
+                              <span
+                                className="px-1 py-0.2 rounded bg-amber-500/20 text-amber-300 text-[9px] font-extrabold"
+                                title={lang === 'ar' ? 'نقلة نظرية جديدة' : 'Theoretical Novelty'}
+                              >
+                                TN
+                              </span>
+                            )}
+                          </span>
                           {badge && (
                             <span
                               className="text-[10px] font-bold px-1 rounded"
@@ -1463,6 +1571,21 @@ export const GameAnalyzer: React.FC<GameAnalyzerProps> = ({
           onJumpToPly={jumpToPly}
         />
       )}
+
+      {/* Clean OBS Live Broadcast Overlay Modal */}
+      <ObsLiveOverlayModal
+        open={obsOverlayOpen}
+        onClose={() => setObsOverlayOpen(false)}
+        lang={lang}
+        game={game}
+        initialPly={plyIndex}
+        boardTheme={boardTheme}
+        pieceTheme={pieceTheme}
+        initialFlipped={flipped}
+        liveEvalCp={displayEvalCp}
+        liveEvalMate={displayEvalMate}
+        arrows={boardArrows}
+      />
     </div>
   );
 };

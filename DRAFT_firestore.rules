@@ -1,0 +1,254 @@
+rules_version = '2';
+service cloud.firestore {
+  match /databases/{database}/documents {
+    // Global default-deny safety net
+    match /{document=**} {
+      allow read, write: if false;
+    }
+
+    // Boot-time connectivity check sentinel (read-only single doc get, no list or write)
+    match /test/connection {
+      allow get: if true;
+      allow list, create, update, delete: if false;
+    }
+
+    // Hardened Global Helpers
+    function isValidId(id) {
+      return id is string && id.size() >= 1 && id.size() <= 128 && id.matches('^[a-zA-Z0-9_\\-]+$');
+    }
+
+    function incoming() {
+      return request.resource.data;
+    }
+
+    function existing() {
+      return resource.data;
+    }
+
+    function isSignedIn() {
+      return request.auth != null && request.auth.token.email_verified == true;
+    }
+
+    function isOwner(userId) {
+      return isSignedIn() && request.auth.uid == userId;
+    }
+
+    function isValidString(val, minLen, maxLen) {
+      return val is string && val.size() >= minLen && val.size() <= maxLen;
+    }
+
+    function isValidIntRange(val, minVal, maxVal) {
+      return val is int && val >= minVal && val <= maxVal;
+    }
+
+    function isValidTagList(listVal) {
+      return listVal is list
+        && listVal.size() <= 10
+        && (listVal.size() == 0 || (listVal[0] is string && listVal[0].size() >= 1 && listVal[0].size() <= 64));
+    }
+
+    // Entity Validators
+    function isValidUserProfile(data, userId) {
+      return data.keys().hasAll(['uid', 'email', 'displayName', 'autoSyncOnBoot', 'createdAt', 'updatedAt'])
+        && data.keys().hasOnly(['uid', 'email', 'displayName', 'photoURL', 'autoSyncOnBoot', 'lastSyncAt', 'createdAt', 'updatedAt'])
+        && isValidId(data.uid)
+        && data.uid == userId
+        && data.uid == request.auth.uid
+        && isValidString(data.email, 3, 200)
+        && isValidString(data.displayName, 1, 120)
+        && (!('photoURL' in data) || isValidString(data.photoURL, 0, 500))
+        && data.autoSyncOnBoot is bool
+        && (!('lastSyncAt' in data) || data.lastSyncAt is timestamp)
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
+    function isValidSavedGame(data, userId, gameId) {
+      return data.keys().hasAll([
+          'id', 'userId', 'title', 'white', 'black', 'whiteElo', 'blackElo', 'avgElo',
+          'event', 'date', 'year', 'result', 'eco', 'opening', 'source', 'era',
+          'totalPlies', 'pgn', 'tags', 'searchTokens', 'createdAt', 'updatedAt'
+        ])
+        && data.keys().hasOnly([
+          'id', 'userId', 'title', 'white', 'black', 'whiteElo', 'blackElo', 'avgElo',
+          'event', 'date', 'year', 'result', 'eco', 'opening', 'source', 'era',
+          'totalPlies', 'pgn', 'tags', 'searchTokens', 'externalUrl', 'createdAt', 'updatedAt'
+        ])
+        && isValidId(data.id)
+        && data.id == gameId
+        && isValidId(data.userId)
+        && data.userId == userId
+        && data.userId == request.auth.uid
+        && isValidString(data.title, 1, 220)
+        && isValidString(data.white, 1, 100)
+        && isValidString(data.black, 1, 100)
+        && isValidIntRange(data.whiteElo, 0, 4000)
+        && isValidIntRange(data.blackElo, 0, 4000)
+        && isValidIntRange(data.avgElo, 0, 4000)
+        && isValidString(data.event, 0, 160)
+        && isValidString(data.date, 0, 32)
+        && isValidIntRange(data.year, 0, 2100)
+        && data.result in ['1-0', '0-1', '1/2-1/2', '*']
+        && isValidString(data.eco, 0, 16)
+        && isValidString(data.opening, 0, 160)
+        && data.source in ['lichess_broadcast', 'lichess_player', 'chesscom_player', 'masters_db', 'manual', 'bot_arena']
+        && data.era in ['modern', 'classic']
+        && isValidIntRange(data.totalPlies, 0, 1000)
+        && isValidString(data.pgn, 1, 40000)
+        && isValidTagList(data.tags)
+        && isValidTagList(data.searchTokens)
+        && (!('externalUrl' in data) || isValidString(data.externalUrl, 0, 300))
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
+    function isValidWatchlistItem(data, userId, watchId) {
+      return data.keys().hasAll([
+          'id', 'userId', 'platform', 'username', 'displayName', 'latestRating',
+          'autoSync', 'createdAt', 'updatedAt'
+        ])
+        && data.keys().hasOnly([
+          'id', 'userId', 'platform', 'username', 'displayName', 'latestRating',
+          'avatarUrl', 'autoSync', 'lastSyncedAt', 'createdAt', 'updatedAt'
+        ])
+        && isValidId(data.id)
+        && data.id == watchId
+        && isValidId(data.userId)
+        && data.userId == userId
+        && data.userId == request.auth.uid
+        && data.platform in ['lichess', 'chesscom']
+        && isValidString(data.username, 2, 60)
+        && data.username.matches('^[a-zA-Z0-9_\\-]+$')
+        && isValidString(data.displayName, 1, 100)
+        && isValidIntRange(data.latestRating, 0, 4000)
+        && (!('avatarUrl' in data) || isValidString(data.avatarUrl, 0, 500))
+        && data.autoSync is bool
+        && (!('lastSyncedAt' in data) || data.lastSyncedAt is timestamp)
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
+    function isValidPlayerProfile(data, userId, playerId) {
+      return data.keys().hasAll([
+          'id', 'userId', 'name', 'platform', 'blitzRating', 'rapidRating',
+          'bulletRating', 'classicalRating', 'fideRating', 'createdAt', 'updatedAt'
+        ])
+        && data.keys().hasOnly([
+          'id', 'userId', 'name', 'platform', 'username', 'title',
+          'blitzRating', 'rapidRating', 'bulletRating', 'classicalRating',
+          'fideRating', 'avatarUrl', 'createdAt', 'updatedAt'
+        ])
+        && isValidId(data.id)
+        && data.id == playerId
+        && isValidId(data.userId)
+        && data.userId == userId
+        && data.userId == request.auth.uid
+        && isValidString(data.name, 1, 100)
+        && data.platform in ['lichess', 'chesscom', 'fide']
+        && (!('username' in data) || isValidString(data.username, 0, 60))
+        && (!('title' in data) || isValidString(data.title, 0, 16))
+        && isValidIntRange(data.blitzRating, 0, 4000)
+        && isValidIntRange(data.rapidRating, 0, 4000)
+        && isValidIntRange(data.bulletRating, 0, 4000)
+        && isValidIntRange(data.classicalRating, 0, 4000)
+        && isValidIntRange(data.fideRating, 0, 4000)
+        && (!('avatarUrl' in data) || isValidString(data.avatarUrl, 0, 500))
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
+    match /users/{userId} {
+      allow get: if isValidId(userId) && isOwner(userId);
+      allow list: if false;
+      allow create: if isValidId(userId)
+        && isOwner(userId)
+        && isValidUserProfile(incoming(), userId)
+        && incoming().createdAt == request.time
+        && incoming().updatedAt == request.time;
+      allow update: if isValidId(userId)
+        && isOwner(userId)
+        && isValidUserProfile(incoming(), userId)
+        && incoming().uid == existing().uid
+        && incoming().email == existing().email
+        && incoming().createdAt == existing().createdAt
+        && incoming().updatedAt == request.time
+        && incoming().diff(existing()).affectedKeys().hasOnly(['displayName', 'photoURL', 'autoSyncOnBoot', 'lastSyncAt', 'updatedAt']);
+      allow delete: if isValidId(userId) && isOwner(userId);
+
+      match /savedGames/{gameId} {
+        allow get: if isValidId(userId) && isValidId(gameId) && isOwner(userId) && existing().userId == request.auth.uid;
+        allow list: if isOwner(userId) && existing().userId == request.auth.uid;
+        allow create: if isValidId(userId)
+          && isValidId(gameId)
+          && isOwner(userId)
+          && isValidSavedGame(incoming(), userId, gameId)
+          && incoming().createdAt == request.time
+          && incoming().updatedAt == request.time
+          && exists(/databases/$(database)/documents/users/$(userId));
+        allow update: if isValidId(userId)
+          && isValidId(gameId)
+          && isOwner(userId)
+          && isValidSavedGame(incoming(), userId, gameId)
+          && incoming().id == existing().id
+          && incoming().userId == existing().userId
+          && incoming().createdAt == existing().createdAt
+          && incoming().updatedAt == request.time
+          && incoming().diff(existing()).affectedKeys().hasOnly([
+            'title', 'white', 'black', 'whiteElo', 'blackElo', 'avgElo',
+            'event', 'date', 'year', 'result', 'eco', 'opening', 'source',
+            'era', 'totalPlies', 'pgn', 'tags', 'searchTokens', 'externalUrl', 'updatedAt'
+          ]);
+        allow delete: if isValidId(userId) && isValidId(gameId) && isOwner(userId) && existing().userId == request.auth.uid;
+      }
+
+      match /watchlists/{watchId} {
+        allow get: if isValidId(userId) && isValidId(watchId) && isOwner(userId) && existing().userId == request.auth.uid;
+        allow list: if isOwner(userId) && existing().userId == request.auth.uid;
+        allow create: if isValidId(userId)
+          && isValidId(watchId)
+          && isOwner(userId)
+          && isValidWatchlistItem(incoming(), userId, watchId)
+          && incoming().createdAt == request.time
+          && incoming().updatedAt == request.time
+          && exists(/databases/$(database)/documents/users/$(userId));
+        allow update: if isValidId(userId)
+          && isValidId(watchId)
+          && isOwner(userId)
+          && isValidWatchlistItem(incoming(), userId, watchId)
+          && incoming().id == existing().id
+          && incoming().userId == existing().userId
+          && incoming().createdAt == existing().createdAt
+          && incoming().updatedAt == request.time
+          && incoming().diff(existing()).affectedKeys().hasOnly([
+            'displayName', 'latestRating', 'avatarUrl', 'autoSync', 'lastSyncedAt', 'updatedAt'
+          ]);
+        allow delete: if isValidId(userId) && isValidId(watchId) && isOwner(userId) && existing().userId == request.auth.uid;
+      }
+
+      match /playerProfiles/{playerId} {
+        allow get: if isValidId(userId) && isValidId(playerId) && isOwner(userId) && existing().userId == request.auth.uid;
+        allow list: if isOwner(userId) && existing().userId == request.auth.uid;
+        allow create: if isValidId(userId)
+          && isValidId(playerId)
+          && isOwner(userId)
+          && isValidPlayerProfile(incoming(), userId, playerId)
+          && incoming().createdAt == request.time
+          && incoming().updatedAt == request.time
+          && exists(/databases/$(database)/documents/users/$(userId));
+        allow update: if isValidId(userId)
+          && isValidId(playerId)
+          && isOwner(userId)
+          && isValidPlayerProfile(incoming(), userId, playerId)
+          && incoming().id == existing().id
+          && incoming().userId == existing().userId
+          && incoming().createdAt == existing().createdAt
+          && incoming().updatedAt == request.time
+          && incoming().diff(existing()).affectedKeys().hasOnly([
+            'name', 'username', 'title', 'blitzRating', 'rapidRating', 'bulletRating',
+            'classicalRating', 'fideRating', 'avatarUrl', 'updatedAt'
+          ]);
+        allow delete: if isValidId(userId) && isValidId(playerId) && isOwner(userId) && existing().userId == request.auth.uid;
+      }
+    }
+  }
+}

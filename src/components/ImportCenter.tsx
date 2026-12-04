@@ -1,34 +1,80 @@
-import React, { useMemo, useState } from 'react';
+import React, { useEffect, useMemo, useState } from 'react';
 import {
+  BookmarkCheck,
+  BookmarkPlus,
   CheckCircle2,
   Clapperboard,
+  Cloud,
   Cpu,
   Database,
   FileText,
   Flame,
   Layers,
   Link as LinkIcon,
+  LogIn,
+  Plus,
+  Radio,
+  RefreshCw,
   Search,
+  Sparkles,
+  Trash2,
+  Trophy,
   Upload,
   User,
 } from 'lucide-react';
 import { CURATED_GAMES } from '../data/masterGames';
 import { VIRAL_TRAPS, buildPlaylistFromTraps } from '../data/viralTraps';
 import type { Translations } from '../i18n/translations';
+import {
+  DEFAULT_GM_WATCHLIST,
+  QUICK_SMART_REQUESTS,
+  fetchBroadcastRoundGames,
+  fetchLiveBroadcasts,
+  runSmartChessSearch,
+  syncWatchlistPlayers,
+} from '../services/chessDiscoveryService';
 import { isValidFen, parsePgnOrFen, splitMultiplePgns } from '../services/chessService';
-import type { AppSettings, Language, ParsedGame } from '../types/chess';
+import { buildTournamentRoundRecap } from '../services/tournamentRecapService';
+import type {
+  AppSettings,
+  DiscoveredGameResult,
+  Language,
+  LiveBroadcastTournament,
+  ParsedGame,
+  PlayerWatchlistItem,
+  SyncedPlayerProfile,
+} from '../types/chess';
 import { InteractiveChessboard } from './InteractiveChessboard';
 
 interface ImportCenterProps {
   t: Translations;
   lang: Language;
   appSettings: AppSettings;
+  cloudUser?: {
+    uid: string;
+    email: string | null;
+    displayName: string | null;
+    photoURL?: string | null;
+  } | null;
+  watchlist?: PlayerWatchlistItem[];
+  playerProfiles?: SyncedPlayerProfile[];
+  savedGameIds?: Set<string>;
+  cloudSyncing?: boolean;
+  onSignInGoogle?: () => Promise<void>;
+  onSyncWatchlistAndLive?: () => Promise<{
+    profiles: Array<Omit<SyncedPlayerProfile, 'id'> & { id?: string }>;
+    games: DiscoveredGameResult[];
+  }>;
+  onAddWatchlist?: (platform: 'lichess' | 'chesscom', username: string) => Promise<void>;
+  onRemoveWatchlist?: (watchId: string) => Promise<void>;
+  onSaveDiscoveredGame?: (item: DiscoveredGameResult) => Promise<void>;
+  onOneClickRecapGame?: (game: ParsedGame) => void;
   onLoadIntoStudio: (game: ParsedGame) => void;
   onLoadPlaylistIntoStudio: (games: ParsedGame[], seriesTitle?: string) => void;
   onLoadIntoAnalyzer: (game: ParsedGame) => void;
 }
 
-type ImportMode = 'pgn' | 'file' | 'fen' | 'url' | 'profile' | 'database' | 'traps';
+type ImportMode = 'smart' | 'pgn' | 'file' | 'fen' | 'url' | 'profile' | 'database' | 'traps';
 
 interface RemoteProfileGame {
   id: string;
@@ -44,15 +90,32 @@ interface RemoteProfileGame {
   pgn: string;
 }
 
+function resolveApiUrl(path: string): string {
+  const configured = import.meta.env.VITE_API_BASE_URL;
+  const base = typeof configured === 'string' ? configured.trim().replace(/\/+$/, '') : '';
+  return base ? `${base}${path}` : path;
+}
+
 export const ImportCenter: React.FC<ImportCenterProps> = ({
   t,
   lang,
   appSettings,
+  cloudUser,
+  watchlist = [],
+  playerProfiles = [],
+  savedGameIds,
+  cloudSyncing = false,
+  onSignInGoogle,
+  onSyncWatchlistAndLive,
+  onAddWatchlist,
+  onRemoveWatchlist,
+  onSaveDiscoveredGame,
+  onOneClickRecapGame,
   onLoadIntoStudio,
   onLoadPlaylistIntoStudio,
   onLoadIntoAnalyzer,
 }) => {
-  const [mode, setMode] = useState<ImportMode>('pgn');
+  const [mode, setMode] = useState<ImportMode>('smart');
   const [pgnText, setPgnText] = useState(CURATED_GAMES[0].pgn);
   const [fenText, setFenText] = useState('rnbqkbnr/pppppppp/8/8/4P3/8/PPPP1PPP/RNBQKBNR b KQkq e3 0 1');
   const [urlText, setUrlText] = useState('');
@@ -67,6 +130,30 @@ export const ImportCenter: React.FC<ImportCenterProps> = ({
   const [dbQuery, setDbQuery] = useState('');
   const [selectedTraps, setSelectedTraps] = useState<string[]>(['legals_trap', 'stafford_gambit', 'englund_gambit']);
 
+  // Smart Discovery & Live Sync State
+  const [smartQuery, setSmartQuery] = useState('');
+  const [eraFilter, setEraFilter] = useState<'all' | 'modern' | 'classic'>('all');
+  const [minEloFilter, setMinEloFilter] = useState<number>(0);
+  const [maxPliesFilter, setMaxPliesFilter] = useState<number>(0);
+  const [sourceFilter, setSourceFilter] = useState<'all' | 'broadcasts' | 'masters' | 'players'>('all');
+  const [smartLoading, setSmartLoading] = useState(false);
+  const [smartError, setSmartError] = useState<string | null>(null);
+  const [discoveredGames, setDiscoveredGames] = useState<DiscoveredGameResult[]>([]);
+  const [detectedHint, setDetectedHint] = useState<string | null>(null);
+  const [sortMode, setSortMode] = useState<'relevance' | 'drama'>('relevance');
+
+  const [broadcasts, setBroadcasts] = useState<LiveBroadcastTournament[]>([]);
+  const [broadcastsLoading, setBroadcastsLoading] = useState(false);
+  const [activeRoundId, setActiveRoundId] = useState<string | null>(null);
+  const [recapLoadingRoundId, setRecapLoadingRoundId] = useState<string | null>(null);
+  const [activeRoundMeta, setActiveRoundMeta] = useState<{ tourName: string; roundName: string } | null>(null);
+
+  const [newWatchPlatform, setNewWatchPlatform] = useState<'lichess' | 'chesscom'>('lichess');
+  const [newWatchUser, setNewWatchUser] = useState('');
+  const [watchSyncing, setWatchSyncing] = useState(false);
+  const [localProfiles, setLocalProfiles] = useState<SyncedPlayerProfile[]>([]);
+  const [localSavedSet, setLocalSavedSet] = useState<Set<string>>(() => new Set());
+
   const pgnValidation = useMemo(() => parsePgnOrFen(pgnText), [pgnText]);
   const pastedMultiGames = useMemo(() => {
     const chunks = splitMultiplePgns(pgnText);
@@ -80,12 +167,205 @@ export const ImportCenter: React.FC<ImportCenterProps> = ({
   }, [pgnText]);
   const fenValidation = useMemo(() => isValidFen(fenText), [fenText]);
 
+  const effectiveProfiles = playerProfiles.length > 0 ? playerProfiles : localProfiles;
+
+  const sortedDiscoveredGames = useMemo(() => {
+    if (sortMode === 'drama') {
+      return [...discoveredGames].sort(
+        (a, b) => (b.dramaScore || 0) - (a.dramaScore || 0) || b.avgElo - a.avgElo
+      );
+    }
+    return discoveredGames;
+  }, [discoveredGames, sortMode]);
+
+  // Load initial live broadcasts & featured matches when entering Smart tab
+  useEffect(() => {
+    if (mode !== 'smart') return;
+    if (broadcasts.length === 0 && !broadcastsLoading) {
+      setBroadcastsLoading(true);
+      fetchLiveBroadcasts()
+        .then((tours) => setBroadcasts(tours))
+        .catch(() => {})
+        .finally(() => setBroadcastsLoading(false));
+    }
+  }, [mode, broadcasts.length, broadcastsLoading]);
+
+  const handleSmartSearch = async (override?: {
+    query?: string;
+    era?: 'all' | 'modern' | 'classic';
+    minElo?: number;
+  }) => {
+    const queryToUse = override?.query !== undefined ? override.query : smartQuery;
+    const eraToUse = override?.era !== undefined ? override.era : eraFilter;
+    const minEloToUse = override?.minElo !== undefined ? override.minElo : minEloFilter;
+    if (override?.query !== undefined) setSmartQuery(override.query);
+    if (override?.era !== undefined) setEraFilter(override.era);
+    if (override?.minElo !== undefined) setMinEloFilter(override.minElo);
+
+    setSmartLoading(true);
+    setSmartError(null);
+    setDetectedHint(null);
+    try {
+      const res = await runSmartChessSearch(
+        {
+          query: queryToUse,
+          era: eraToUse,
+          minElo: minEloToUse,
+          maxPlies: maxPliesFilter,
+          sourceFilter,
+        },
+        watchlist
+      );
+      setDiscoveredGames(res.games);
+      const hints = [
+        ...(res.detectedPlayers || []),
+        ...(res.detectedOpening ? [res.detectedOpening] : []),
+      ];
+      if (hints.length > 0) {
+        setDetectedHint(hints.join(' · '));
+      }
+      if (res.games.length === 0) {
+        setSmartError(
+          lang === 'ar'
+            ? 'لم نجد مباريات مطابقة تماماً لهذه الشروط. جرّب تخفيف فلتر التصنيف أو كتابة اسم اللاعب.'
+            : 'No games matched these exact filters. Try lowering the min ELO or broadening your query.'
+        );
+      }
+    } catch (err) {
+      setSmartError(err instanceof Error ? err.message : 'Smart search failed.');
+    } finally {
+      setSmartLoading(false);
+    }
+  };
+
+  const handleLoadBroadcastRound = async (
+    roundId: string,
+    tourName: string,
+    roundName = ''
+  ) => {
+    setActiveRoundId(roundId);
+    setActiveRoundMeta({ tourName, roundName });
+    setSmartLoading(true);
+    setSmartError(null);
+    try {
+      const games = await fetchBroadcastRoundGames(roundId, tourName);
+      setDiscoveredGames(games);
+      setDetectedHint(`${tourName}${roundName ? ` · ${roundName}` : ''} (${games.length})`);
+    } catch (err) {
+      setSmartError(err instanceof Error ? err.message : 'Could not fetch round PGNs.');
+    } finally {
+      setSmartLoading(false);
+    }
+  };
+
+  const handleGenerateTournamentRoundRecap = async (
+    roundId: string,
+    tourName: string,
+    roundName: string
+  ) => {
+    setRecapLoadingRoundId(roundId);
+    setSmartError(null);
+    try {
+      const games = await fetchBroadcastRoundGames(roundId, tourName);
+      const recap = buildTournamentRoundRecap(games, tourName, roundName, lang, 4);
+      if (!recap) {
+        setSmartError(
+          lang === 'ar'
+            ? 'لا توجد مباريات منتهية كافية في هذه الجولة لإنشاء ملخص بعد.'
+            : 'Not enough finished games in this round yet to build a recap.'
+        );
+        return;
+      }
+      onLoadPlaylistIntoStudio(recap.playlistGames, recap.summaryHeadline);
+    } catch (err) {
+      setSmartError(err instanceof Error ? err.message : 'Could not build tournament round recap.');
+    } finally {
+      setRecapLoadingRoundId(null);
+    }
+  };
+
+  const handleSyncWatchlistNow = async () => {
+    setWatchSyncing(true);
+    setSmartError(null);
+    try {
+      if (onSyncWatchlistAndLive) {
+        const synced = await onSyncWatchlistAndLive();
+        if (synced.games.length > 0) {
+          setDiscoveredGames(synced.games);
+        }
+        if (!cloudUser && synced.profiles.length > 0) {
+          setLocalProfiles(
+            synced.profiles.map((p, idx) => ({
+              ...p,
+              id: p.id || `loc_${idx}`,
+            }))
+          );
+        }
+      } else {
+        const accounts =
+          watchlist.length > 0
+            ? watchlist.map((w) => ({ platform: w.platform, username: w.username }))
+            : DEFAULT_GM_WATCHLIST.map((d) => ({ platform: d.platform, username: d.username }));
+        const synced = await syncWatchlistPlayers(accounts, 4);
+        setLocalProfiles(
+          synced.profiles.map((p, idx) => ({
+            ...p,
+            id: p.id || `loc_${idx}`,
+          }))
+        );
+        if (synced.games.length > 0) setDiscoveredGames(synced.games);
+      }
+    } catch (err) {
+      setSmartError(err instanceof Error ? err.message : 'Watchlist sync failed.');
+    } finally {
+      setWatchSyncing(false);
+    }
+  };
+
+  const handleAddWatchlistAccount = async () => {
+    const clean = newWatchUser.trim();
+    if (!clean) return;
+    setWatchSyncing(true);
+    setSmartError(null);
+    try {
+      if (onAddWatchlist) {
+        await onAddWatchlist(newWatchPlatform, clean);
+      }
+      const synced = await syncWatchlistPlayers([{ platform: newWatchPlatform, username: clean }], 5);
+      if (synced.profiles.length > 0) {
+        setLocalProfiles((prev) => [
+          ...synced.profiles.map((p, i) => ({ ...p, id: p.id || `add_${i}` })),
+          ...prev,
+        ]);
+      }
+      if (synced.games.length > 0) {
+        setDiscoveredGames(synced.games);
+      }
+      setNewWatchUser('');
+    } catch (err) {
+      setSmartError(err instanceof Error ? err.message : 'Could not add player.');
+    } finally {
+      setWatchSyncing(false);
+    }
+  };
+
+  const handleSaveDiscovered = async (item: DiscoveredGameResult) => {
+    if (onSaveDiscoveredGame) {
+      await onSaveDiscoveredGame(item);
+    }
+    setLocalSavedSet((prev) => {
+      const next = new Set(prev);
+      next.add(item.id);
+      return next;
+    });
+  };
+
   const handleProfileImport = async () => {
     if (!profileUser.trim()) return;
     setProfileLoading(true);
     setProfileError(null);
     try {
-      const res = await fetch('/api/import-profile', {
+      const res = await fetch(resolveApiUrl('/api/import-profile'), {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({
@@ -143,7 +423,7 @@ export const ImportCenter: React.FC<ImportCenterProps> = ({
     setUrlLoading(true);
     setUrlError(null);
     try {
-      const res = await fetch('/api/import-url', {
+      const res = await fetch(resolveApiUrl('/api/import-url'), {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({ url: urlText.trim() }),
@@ -178,6 +458,9 @@ export const ImportCenter: React.FC<ImportCenterProps> = ({
     );
   }, [dbQuery]);
 
+  const smartTabLabel =
+    lang === 'ar' ? 'البحث الذكي والتزامن' : 'Smart Discovery & Live Sync';
+
   return (
     <div className="space-y-6 pb-10">
       <div>
@@ -189,6 +472,7 @@ export const ImportCenter: React.FC<ImportCenterProps> = ({
       <div className="flex flex-wrap gap-2">
         {(
           [
+            ['smart', smartTabLabel, Sparkles],
             ['pgn', t.importCenter.pastePgn, FileText],
             ['file', t.importCenter.uploadFile, Upload],
             ['fen', t.importCenter.pasteFen, CheckCircle2],
@@ -213,6 +497,576 @@ export const ImportCenter: React.FC<ImportCenterProps> = ({
           </button>
         ))}
       </div>
+
+      {/* Smart Discovery, Live Tournaments & Cloud Watchlist Sync */}
+      {mode === 'smart' && (
+        <div className="space-y-6">
+          {/* Cloud Status & Instant Sync Strip */}
+          <div className="rounded-2xl border border-[#D4A853]/30 bg-[#12151C] p-4 flex flex-wrap items-center justify-between gap-3">
+            <div className="flex items-center gap-3">
+              <div className="p-2.5 rounded-xl bg-[#D4A853]/15 text-[#D4A853]">
+                <Cloud className="w-5 h-5" />
+              </div>
+              <div>
+                <p className="text-xs font-bold text-white">
+                  {cloudUser
+                    ? lang === 'ar'
+                      ? `متصل بقاعدة البيانات السحابية (${cloudUser.displayName || cloudUser.email})`
+                      : `Connected to Cloud DB (${cloudUser.displayName || cloudUser.email})`
+                    : lang === 'ar'
+                    ? 'سجّل الدخول لحفظ المباريات والتصنيفات وقائمة الأساتذة سحابياً'
+                    : 'Sign in with Google to save games, live ELO ratings & watchlist across devices'}
+                </p>
+                <p className="text-[11px] text-gray-400">
+                  {lang === 'ar'
+                    ? `${watchlist.length || DEFAULT_GM_WATCHLIST.length} حساب متابَع · ${effectiveProfiles.length} تصنيف محدث`
+                    : `${watchlist.length || DEFAULT_GM_WATCHLIST.length} tracked accounts · ${effectiveProfiles.length} synced rating profiles`}
+                </p>
+              </div>
+            </div>
+
+            <div className="flex flex-wrap items-center gap-2">
+              <button
+                type="button"
+                disabled={watchSyncing || cloudSyncing}
+                onClick={handleSyncWatchlistNow}
+                className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-lg bg-emerald-500/15 hover:bg-emerald-500/25 border border-emerald-500/35 text-emerald-300 text-xs font-semibold cursor-pointer disabled:opacity-50"
+              >
+                <RefreshCw className={`w-3.5 h-3.5 ${watchSyncing || cloudSyncing ? 'animate-spin' : ''}`} />
+                <span>
+                  {lang === 'ar' ? 'مزامنة الأساتذة والبطولات الآن' : 'Sync Live GMs & Ratings'}
+                </span>
+              </button>
+              {!cloudUser && onSignInGoogle && (
+                <button
+                  type="button"
+                  onClick={() => onSignInGoogle()}
+                  className="inline-flex items-center gap-1.5 px-4 py-2 rounded-lg bg-[#D4A853] hover:bg-[#E2BA6A] text-[#0B0D11] text-xs font-bold cursor-pointer"
+                >
+                  <LogIn className="w-3.5 h-3.5" />
+                  <span>{lang === 'ar' ? 'دخول Google' : 'Sign in Google'}</span>
+                </button>
+              )}
+            </div>
+          </div>
+
+          {/* Natural Language Smart Request & Filters */}
+          <div className="rounded-2xl border border-white/10 bg-[#12151C] p-5 space-y-4">
+            <div className="flex items-center justify-between gap-2">
+              <h2 className="text-sm font-bold text-white flex items-center gap-2">
+                <Sparkles className="w-4 h-4 text-[#D4A853]" />
+                <span>
+                  {lang === 'ar'
+                    ? 'اطلب أي مباراة فوراً (بحث ذكي بالعربية أو الإنجليزية)'
+                    : 'Instant Smart Game Finder (Modern & Classic)'}
+                </span>
+              </h2>
+              {detectedHint && (
+                <span className="text-[11px] font-mono text-[#D4A853]">{detectedHint}</span>
+              )}
+            </div>
+
+            <div className="flex flex-col sm:flex-row gap-2">
+              <div className="relative flex-1">
+                <Search className="w-4 h-4 text-gray-400 absolute top-1/2 -translate-y-1/2 start-3.5" />
+                <input
+                  type="text"
+                  value={smartQuery}
+                  onChange={(e) => setSmartQuery(e.target.value)}
+                  onKeyDown={(e) => {
+                    if (e.key === 'Enter') handleSmartSearch();
+                  }}
+                  placeholder={
+                    lang === 'ar'
+                      ? 'مثال: أحدث مباريات كارلسن، أو تضحيات تال، أو صقلي ناجدورف...'
+                      : 'e.g. Magnus Carlsen latest, Tal sacrifices, Sicilian Najdorf +2600...'
+                  }
+                  className="w-full rounded-xl bg-[#0B0D11] border border-white/12 ps-10 pe-4 py-2.5 text-xs text-white focus:border-[#D4A853] focus:outline-none"
+                />
+              </div>
+              <button
+                type="button"
+                disabled={smartLoading}
+                onClick={() => handleSmartSearch()}
+                className="px-5 py-2.5 rounded-xl bg-[#D4A853] hover:bg-[#E2BA6A] text-[#0B0D11] text-xs font-bold whitespace-nowrap cursor-pointer disabled:opacity-50"
+              >
+                {smartLoading
+                  ? lang === 'ar'
+                    ? 'جاري الجلب...'
+                    : 'Searching...'
+                  : lang === 'ar'
+                  ? 'جلب المباريات فوراً'
+                  : 'Find Games Now'}
+              </button>
+            </div>
+
+            {/* Filters Row */}
+            <div className="grid grid-cols-2 sm:grid-cols-4 gap-2 text-xs">
+              <select
+                value={eraFilter}
+                onChange={(e) => setEraFilter(e.target.value as 'all' | 'modern' | 'classic')}
+                className="rounded-lg bg-[#0B0D11] border border-white/12 px-3 py-2 text-gray-200"
+              >
+                <option value="all">{lang === 'ar' ? 'الحقبة: الكل' : 'Era: All'}</option>
+                <option value="modern">{lang === 'ar' ? 'حديثة (2015+)' : 'Modern (2015+)'}</option>
+                <option value="classic">{lang === 'ar' ? 'كلاسيكية (<2015)' : 'Classic (<2015)'}</option>
+              </select>
+
+              <select
+                value={minEloFilter}
+                onChange={(e) => setMinEloFilter(Number(e.target.value))}
+                className="rounded-lg bg-[#0B0D11] border border-white/12 px-3 py-2 text-gray-200"
+              >
+                <option value={0}>{lang === 'ar' ? 'التصنيف: الكل' : 'Min ELO: Any'}</option>
+                <option value={2400}>2400+ IM/GM</option>
+                <option value={2600}>2600+ Top GM</option>
+                <option value={2700}>2700+ SuperGM</option>
+              </select>
+
+              <select
+                value={maxPliesFilter}
+                onChange={(e) => setMaxPliesFilter(Number(e.target.value))}
+                className="rounded-lg bg-[#0B0D11] border border-white/12 px-3 py-2 text-gray-200"
+              >
+                <option value={0}>{lang === 'ar' ? 'الطول: أي طول' : 'Length: Any'}</option>
+                <option value={50}>{lang === 'ar' ? 'سريعة (<= 25 نقلة)' : 'Short (<=25 moves)'}</option>
+                <option value={80}>{lang === 'ar' ? 'متوسطة (<= 40 نقلة)' : 'Medium (<=40 moves)'}</option>
+              </select>
+
+              <select
+                value={sourceFilter}
+                onChange={(e) =>
+                  setSourceFilter(e.target.value as 'all' | 'broadcasts' | 'masters' | 'players')
+                }
+                className="rounded-lg bg-[#0B0D11] border border-white/12 px-3 py-2 text-gray-200"
+              >
+                <option value="all">{lang === 'ar' ? 'المصدر: الكل' : 'Source: All'}</option>
+                <option value="broadcasts">{lang === 'ar' ? 'البطولات المباشرة' : 'Live Broadcasts'}</option>
+                <option value="players">{lang === 'ar' ? 'حسابات الأساتذة' : 'Tracked Players'}</option>
+                <option value="masters">{lang === 'ar' ? 'أرشيف الأساتذة OTB' : 'Masters OTB'}</option>
+              </select>
+            </div>
+
+            {/* Quick Smart Request Buttons */}
+            <div className="flex flex-wrap gap-2">
+              {QUICK_SMART_REQUESTS.map((chip) => (
+                <button
+                  key={chip.id}
+                  type="button"
+                  onClick={() =>
+                    handleSmartSearch({
+                      query: chip.query,
+                      era: chip.era || 'all',
+                      minElo: chip.minElo || 0,
+                    })
+                  }
+                  className="px-3 py-1.5 rounded-lg bg-[#0B0D11] hover:bg-white/10 border border-white/10 text-[11px] font-medium text-gray-200 cursor-pointer transition-colors"
+                >
+                  {lang === 'ar' ? chip.labelAr : chip.labelEn}
+                </button>
+              ))}
+            </div>
+
+            {smartError && <p className="text-xs text-amber-300">{smartError}</p>}
+          </div>
+
+          {/* Live Official Broadcast Tournaments & Tracked GMs Grid */}
+          <div className="grid grid-cols-1 lg:grid-cols-12 gap-5">
+            {/* Official Broadcasts */}
+            <div className="lg:col-span-6 rounded-2xl border border-white/10 bg-[#12151C] p-4 space-y-3">
+              <div className="flex items-center justify-between">
+                <h3 className="text-xs font-bold text-white flex items-center gap-2">
+                  <Radio className="w-4 h-4 text-rose-400" />
+                  <span>
+                    {lang === 'ar'
+                      ? 'البطولات الرسمية الجارية والحديثة'
+                      : 'Official Live & Recent Broadcasts'}
+                  </span>
+                </h3>
+                <button
+                  type="button"
+                  onClick={() => {
+                    setBroadcastsLoading(true);
+                    fetchLiveBroadcasts()
+                      .then(setBroadcasts)
+                      .catch(() => {})
+                      .finally(() => setBroadcastsLoading(false));
+                  }}
+                  className="text-[11px] text-[#D4A853] hover:underline cursor-pointer"
+                >
+                  {broadcastsLoading ? '...' : lang === 'ar' ? 'تحديث' : 'Refresh'}
+                </button>
+              </div>
+
+              <div className="space-y-2 max-h-64 overflow-y-auto pe-1">
+                {broadcasts.slice(0, 8).map((tour) => (
+                  <div
+                    key={tour.id}
+                    className="rounded-xl bg-[#0B0D11] border border-white/8 p-3 space-y-2"
+                  >
+                    <div className="flex items-center justify-between gap-2">
+                      <p className="text-xs font-bold text-white truncate">{tour.name}</p>
+                      {tour.ongoing && (
+                        <span className="px-1.5 py-0.5 rounded bg-rose-500/20 text-rose-300 text-[10px] font-bold shrink-0">
+                          LIVE
+                        </span>
+                      )}
+                    </div>
+                    <div className="flex flex-wrap items-center justify-between gap-1.5">
+                      <div className="flex flex-wrap gap-1.5">
+                        {tour.rounds.slice(-4).map((r) => (
+                          <button
+                            key={r.id}
+                            type="button"
+                            onClick={() => handleLoadBroadcastRound(r.id, tour.name, r.name)}
+                            className={`px-2.5 py-1 rounded text-[10px] font-semibold cursor-pointer transition-colors ${
+                              activeRoundId === r.id
+                                ? 'bg-[#D4A853] text-[#0B0D11]'
+                                : 'bg-white/8 hover:bg-white/15 text-gray-200'
+                            }`}
+                          >
+                            {r.name}
+                          </button>
+                        ))}
+                      </div>
+                      {(() => {
+                        const targetRound =
+                          tour.rounds.find((r) => r.id === activeRoundId) ||
+                          [...tour.rounds].reverse().find((r) => r.finished) ||
+                          tour.rounds[tour.rounds.length - 1];
+                        if (!targetRound) return null;
+                        const busy = recapLoadingRoundId === targetRound.id;
+                        return (
+                          <button
+                            type="button"
+                            disabled={busy}
+                            onClick={() =>
+                              handleGenerateTournamentRoundRecap(
+                                targetRound.id,
+                                tour.name,
+                                targetRound.name
+                              )
+                            }
+                            className="inline-flex items-center gap-1 px-2.5 py-1 rounded bg-emerald-500/20 hover:bg-emerald-500/30 border border-emerald-500/35 text-emerald-300 text-[10px] font-bold cursor-pointer disabled:opacity-50"
+                          >
+                            <Sparkles className="w-3 h-3" />
+                            <span>
+                              {busy
+                                ? '...'
+                                : lang === 'ar'
+                                ? 'ملخص الجولة'
+                                : 'Round Recap'}
+                            </span>
+                          </button>
+                        );
+                      })()}
+                    </div>
+                  </div>
+                ))}
+                {broadcasts.length === 0 && !broadcastsLoading && (
+                  <p className="text-xs text-gray-500 py-4 text-center">
+                    {lang === 'ar'
+                      ? 'اضغط تحديث لتحميل البطولات المباشرة من Lichess.'
+                      : 'Click Refresh to load live tournaments from Lichess Broadcasts.'}
+                  </p>
+                )}
+              </div>
+            </div>
+
+            {/* Tracked GM Watchlist & Live Ratings */}
+            <div className="lg:col-span-6 rounded-2xl border border-white/10 bg-[#12151C] p-4 space-y-3">
+              <h3 className="text-xs font-bold text-white flex items-center gap-2">
+                <Trophy className="w-4 h-4 text-[#D4A853]" />
+                <span>
+                  {lang === 'ar'
+                    ? 'قائمة متابعة اللاعبين وتصنيفاتهم الحية'
+                    : 'Tracked Watchlist & Live Ratings'}
+                </span>
+              </h3>
+
+              <div className="flex gap-2">
+                <select
+                  value={newWatchPlatform}
+                  onChange={(e) => setNewWatchPlatform(e.target.value as 'lichess' | 'chesscom')}
+                  className="rounded-lg bg-[#0B0D11] border border-white/12 px-2.5 py-2 text-xs text-white"
+                >
+                  <option value="lichess">Lichess</option>
+                  <option value="chesscom">Chess.com</option>
+                </select>
+                <input
+                  type="text"
+                  value={newWatchUser}
+                  onChange={(e) => setNewWatchUser(e.target.value)}
+                  onKeyDown={(e) => {
+                    if (e.key === 'Enter') handleAddWatchlistAccount();
+                  }}
+                  placeholder={lang === 'ar' ? 'اسم المستخدم (مثل DrNykterstein)' : 'Username (e.g. Hikaru)'}
+                  dir="ltr"
+                  className="flex-1 rounded-lg bg-[#0B0D11] border border-white/12 px-3 py-2 text-xs text-white focus:border-[#D4A853] focus:outline-none"
+                />
+                <button
+                  type="button"
+                  disabled={watchSyncing}
+                  onClick={handleAddWatchlistAccount}
+                  className="inline-flex items-center gap-1 px-3 py-2 rounded-lg bg-[#D4A853] hover:bg-[#E2BA6A] text-[#0B0D11] text-xs font-bold cursor-pointer disabled:opacity-50"
+                >
+                  <Plus className="w-3.5 h-3.5" />
+                  <span>{lang === 'ar' ? 'متابعة' : 'Track'}</span>
+                </button>
+              </div>
+
+              {/* Synced Ratings Badges */}
+              <div className="space-y-1.5 max-h-52 overflow-y-auto pe-1">
+                {effectiveProfiles.length > 0 ? (
+                  effectiveProfiles.map((prof) => {
+                    const watchDoc = watchlist.find(
+                      (w) =>
+                        w.platform === prof.platform &&
+                        w.username.toLowerCase() === (prof.username || '').toLowerCase()
+                    );
+                    return (
+                      <div
+                        key={prof.id}
+                        className="flex items-center justify-between gap-2 rounded-xl bg-[#0B0D11] border border-white/8 px-3 py-2"
+                      >
+                        <div className="min-w-0">
+                          <p className="text-xs font-bold text-white truncate">
+                            {prof.title ? `${prof.title} ` : ''}
+                            {prof.name}{' '}
+                            <span className="text-[10px] font-mono text-gray-400">
+                              ({prof.platform})
+                            </span>
+                          </p>
+                          <p className="text-[10px] font-mono text-[#D4A853] mt-0.5">
+                            {prof.blitzRating > 0 ? `Blitz ${prof.blitzRating}` : ''}{' '}
+                            {prof.rapidRating > 0 ? `· Rapid ${prof.rapidRating}` : ''}{' '}
+                            {prof.bulletRating > 0 ? `· Bullet ${prof.bulletRating}` : ''}{' '}
+                            {prof.fideRating > 0 ? `· FIDE ${prof.fideRating}` : ''}
+                          </p>
+                        </div>
+                        {watchDoc && onRemoveWatchlist && (
+                          <button
+                            type="button"
+                            onClick={() => onRemoveWatchlist(watchDoc.id)}
+                            className="p-1.5 rounded text-gray-500 hover:text-red-400 cursor-pointer"
+                            aria-label="Remove"
+                          >
+                            <Trash2 className="w-3.5 h-3.5" />
+                          </button>
+                        )}
+                      </div>
+                    );
+                  })
+                ) : (
+                  <div className="grid grid-cols-2 gap-2">
+                    {DEFAULT_GM_WATCHLIST.slice(0, 4).map((seed) => (
+                      <button
+                        key={`${seed.platform}_${seed.username}`}
+                        type="button"
+                        onClick={() => handleSyncWatchlistNow()}
+                        className="text-start rounded-xl bg-[#0B0D11] hover:bg-white/5 border border-white/8 p-2.5 cursor-pointer"
+                      >
+                        <p className="text-xs font-semibold text-white truncate">{seed.displayName}</p>
+                        <p className="text-[10px] font-mono text-gray-400">
+                          {seed.platform} · @{seed.username}
+                        </p>
+                      </button>
+                    ))}
+                  </div>
+                )}
+              </div>
+            </div>
+          </div>
+
+          {/* Discovered Games Results */}
+          {sortedDiscoveredGames.length > 0 && (
+            <div className="space-y-3">
+              <div className="flex flex-wrap items-center justify-between gap-3 rounded-xl bg-[#12151C] border border-[#D4A853]/30 p-3.5">
+                <div className="flex flex-wrap items-center gap-2.5">
+                  <p className="text-xs font-bold text-white">
+                    {lang === 'ar'
+                      ? `تم العثور على ${sortedDiscoveredGames.length} مباراة`
+                      : `${sortedDiscoveredGames.length} Games Discovered`}
+                  </p>
+                  <button
+                    type="button"
+                    onClick={() =>
+                      setSortMode((prev) => (prev === 'drama' ? 'relevance' : 'drama'))
+                    }
+                    className={`inline-flex items-center gap-1 px-2.5 py-1 rounded-lg border text-[11px] font-semibold cursor-pointer ${
+                      sortMode === 'drama'
+                        ? 'bg-orange-500/20 border-orange-500/40 text-orange-300'
+                        : 'bg-[#0B0D11] border-white/12 text-gray-300'
+                    }`}
+                  >
+                    <Flame className="w-3 h-3" />
+                    <span>
+                      {lang === 'ar'
+                        ? sortMode === 'drama'
+                          ? 'مرتبة حسب الإثارة 🔥'
+                          : 'ترتيب حسب الإثارة'
+                        : sortMode === 'drama'
+                        ? 'Sorted by Drama 🔥'
+                        : 'Sort by Drama'}
+                    </span>
+                  </button>
+                </div>
+                <div className="flex flex-wrap items-center gap-2">
+                  <button
+                    type="button"
+                    onClick={() => {
+                      const recap = buildTournamentRoundRecap(
+                        sortedDiscoveredGames,
+                        activeRoundMeta?.tourName || detectedHint || 'Chess Highlights',
+                        activeRoundMeta?.roundName || '',
+                        lang,
+                        4
+                      );
+                      if (recap) {
+                        onLoadPlaylistIntoStudio(recap.playlistGames, recap.summaryHeadline);
+                      }
+                    }}
+                    className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-lg bg-emerald-500/20 hover:bg-emerald-500/30 border border-emerald-500/40 text-emerald-300 text-xs font-bold cursor-pointer"
+                  >
+                    <Sparkles className="w-3.5 h-3.5" />
+                    <span>
+                      {lang === 'ar'
+                        ? 'ملخص أبرز 4 مباريات درامية'
+                        : 'Top 4 Drama Recap'}
+                    </span>
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => {
+                      const parsedAll = sortedDiscoveredGames
+                        .slice(0, 8)
+                        .map((dg) => parsePgnOrFen(dg.pgn).game)
+                        .filter((g): g is ParsedGame => Boolean(g));
+                      if (parsedAll.length > 0) {
+                        onLoadPlaylistIntoStudio(
+                          parsedAll,
+                          detectedHint || `Top ${parsedAll.length} Chess Games`
+                        );
+                      }
+                    }}
+                    className="inline-flex items-center gap-1.5 px-4 py-2 rounded-lg bg-[#D4A853] hover:bg-[#E2BA6A] text-[#0B0D11] text-xs font-bold cursor-pointer"
+                  >
+                    <Layers className="w-3.5 h-3.5" />
+                    <span>
+                      {lang === 'ar'
+                        ? 'صناعة فيديو مجمع (حتى 8 مباريات)'
+                        : 'Make Compilation Video (Up to 8)'}
+                    </span>
+                  </button>
+                </div>
+              </div>
+
+              <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-4">
+                {sortedDiscoveredGames.map((item) => {
+                  const isSaved = savedGameIds?.has(item.id) || localSavedSet.has(item.id);
+                  return (
+                    <div
+                      key={item.id}
+                      className="rounded-xl border border-white/10 bg-[#12151C] p-4 flex flex-col justify-between gap-3"
+                    >
+                      <div className="space-y-1.5">
+                        <div className="flex items-center justify-between gap-2 text-[10px] font-mono">
+                          <div className="flex items-center gap-1.5">
+                            <span className="px-2 py-0.5 rounded bg-white/8 text-[#D4A853]">
+                              {item.source.replace('_', ' ')} · {item.year}
+                            </span>
+                            {typeof item.dramaScore === 'number' && (
+                              <span className="inline-flex items-center gap-0.5 px-1.5 py-0.5 rounded bg-orange-500/15 text-orange-300 font-bold">
+                                <Flame className="w-2.5 h-2.5" />
+                                <span>{item.dramaScore}</span>
+                              </span>
+                            )}
+                          </div>
+                          <span className="text-gray-300">
+                            {item.result} · {item.totalPlies} plies
+                          </span>
+                        </div>
+                        <p className="text-xs font-bold text-white leading-snug">
+                          {item.white} {item.whiteElo > 0 ? `(${item.whiteElo})` : ''} vs{' '}
+                          {item.black} {item.blackElo > 0 ? `(${item.blackElo})` : ''}
+                        </p>
+                        <p className="text-[11px] text-gray-400 line-clamp-1">
+                          {item.eco} · {item.opening}
+                        </p>
+                        <p className="text-[10px] text-gray-500 line-clamp-1">{item.event}</p>
+                        {item.dramaBadges && item.dramaBadges.length > 0 && (
+                          <div className="flex flex-wrap gap-1 pt-0.5">
+                            {item.dramaBadges.slice(0, 2).map((badge) => (
+                              <span
+                                key={badge}
+                                className="px-1.5 py-0.5 rounded bg-white/6 text-[10px] text-[#D4A853]"
+                              >
+                                {badge}
+                              </span>
+                            ))}
+                          </div>
+                        )}
+                      </div>
+
+                      <div className="flex items-center gap-1.5 pt-2 border-t border-white/8">
+                        <button
+                          type="button"
+                          onClick={() => {
+                            const parsed = parsePgnOrFen(item.pgn);
+                            if (parsed.game) onLoadIntoStudio(parsed.game);
+                          }}
+                          className="flex-1 py-2 px-2 rounded-lg bg-[#D4A853] hover:bg-[#E2BA6A] text-[#0B0D11] text-xs font-bold cursor-pointer"
+                        >
+                          {t.actions.openInStudio}
+                        </button>
+                        {onOneClickRecapGame && (
+                          <button
+                            type="button"
+                            onClick={() => {
+                              const parsed = parsePgnOrFen(item.pgn);
+                              if (parsed.game) onOneClickRecapGame(parsed.game);
+                            }}
+                            title={lang === 'ar' ? 'إنتاج فوري بضغطة واحدة' : '1-Click Match Recap'}
+                            className="p-2 rounded-lg bg-emerald-500/20 hover:bg-emerald-500/30 border border-emerald-500/35 text-emerald-300 cursor-pointer"
+                          >
+                            <Sparkles className="w-4 h-4" />
+                          </button>
+                        )}
+                        <button
+                          type="button"
+                          onClick={() => {
+                            const parsed = parsePgnOrFen(item.pgn);
+                            if (parsed.game) onLoadIntoAnalyzer(parsed.game);
+                          }}
+                          className="py-2 px-2.5 rounded-lg bg-white/8 hover:bg-white/14 text-white text-xs font-medium cursor-pointer"
+                        >
+                          {t.nav.analyze}
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => handleSaveDiscovered(item)}
+                          title={lang === 'ar' ? 'حفظ في قاعدة البيانات' : 'Save to Database'}
+                          className={`p-2 rounded-lg border cursor-pointer ${
+                            isSaved
+                              ? 'bg-emerald-500/15 border-emerald-500/35 text-emerald-400'
+                              : 'bg-white/5 border-white/10 text-gray-300 hover:text-white'
+                          }`}
+                        >
+                          {isSaved ? (
+                            <BookmarkCheck className="w-4 h-4" />
+                          ) : (
+                            <BookmarkPlus className="w-4 h-4" />
+                          )}
+                        </button>
+                      </div>
+                    </div>
+                  );
+                })}
+              </div>
+            </div>
+          )}
+        </div>
+      )}
 
       {/* PGN Paste */}
       {mode === 'pgn' && (

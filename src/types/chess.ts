@@ -181,6 +181,8 @@ export interface ParsedGame {
   eco: string;
   totalPlies: number;
   result: string;
+  noveltyPly?: number;
+  noveltySan?: string;
 }
 
 export interface EngineLine {
@@ -526,6 +528,16 @@ export interface VideoProject {
   mp4Blob?: Blob;
 }
 
+export type GameSourceType =
+  | 'lichess_broadcast'
+  | 'lichess_player'
+  | 'chesscom_player'
+  | 'masters_db'
+  | 'manual'
+  | 'bot_arena';
+
+export type GameEraType = 'modern' | 'classic';
+
 export interface SavedGame {
   id: string;
   title: string;
@@ -533,6 +545,113 @@ export interface SavedGame {
   updatedAt: number;
   game: ParsedGame;
   tags: string[];
+  whiteElo?: number;
+  blackElo?: number;
+  avgElo?: number;
+  year?: number;
+  source?: GameSourceType;
+  era?: GameEraType;
+  externalUrl?: string;
+  syncedToCloud?: boolean;
+}
+
+export interface CloudUserProfile {
+  uid: string;
+  email: string;
+  displayName: string;
+  photoURL?: string;
+  autoSyncOnBoot: boolean;
+  lastSyncAt?: number;
+}
+
+export interface PlayerWatchlistItem {
+  id: string;
+  platform: 'lichess' | 'chesscom';
+  username: string;
+  displayName: string;
+  latestRating: number;
+  avatarUrl?: string;
+  autoSync: boolean;
+  lastSyncedAt?: number;
+}
+
+export interface SyncedPlayerProfile {
+  id: string;
+  name: string;
+  platform: 'lichess' | 'chesscom' | 'fide';
+  username?: string;
+  title?: string;
+  blitzRating: number;
+  rapidRating: number;
+  bulletRating: number;
+  classicalRating: number;
+  fideRating: number;
+  avatarUrl?: string;
+  updatedAt?: number;
+}
+
+export interface LiveBroadcastRound {
+  id: string;
+  name: string;
+  ongoing?: boolean;
+  finished?: boolean;
+  startsAt?: number;
+  url?: string;
+}
+
+export interface LiveBroadcastTournament {
+  id: string;
+  name: string;
+  slug?: string;
+  tier?: number;
+  description?: string;
+  url?: string;
+  ongoing: boolean;
+  rounds: LiveBroadcastRound[];
+}
+
+export interface DiscoveredGameResult {
+  id: string;
+  title: string;
+  white: string;
+  black: string;
+  whiteElo: number;
+  blackElo: number;
+  avgElo: number;
+  event: string;
+  date: string;
+  year: number;
+  result: string;
+  eco: string;
+  opening: string;
+  totalPlies: number;
+  source: GameSourceType;
+  era: GameEraType;
+  url?: string;
+  pgn: string;
+  tags: string[];
+  dramaScore?: number;
+  dramaBadges?: string[];
+  finishedAt?: number;
+}
+
+export interface MatchAlertItem {
+  id: string;
+  game: DiscoveredGameResult;
+  dramaScore: number;
+  dramaBadges: string[];
+  reason: string;
+  createdAt: number;
+  seen: boolean;
+}
+
+export interface SmartSearchRequest {
+  query: string;
+  era?: 'all' | 'modern' | 'classic';
+  minElo?: number;
+  maxPlies?: number;
+  sourceFilter?: 'all' | 'broadcasts' | 'masters' | 'players';
+  watchlist?: Array<{ platform: 'lichess' | 'chesscom'; username: string }>;
 }
 
 export interface AppSettings {
@@ -545,10 +664,28 @@ export interface AppSettings {
   stockfishMultiPv: number;
   encoderPreference: EncoderPreference;
   hapticsEnabled?: boolean;
+  autoCloudSyncOnBoot?: boolean;
+  matchAlertsEnabled?: boolean;
+  matchAlertsMinElo?: number;
+  matchAlertsSkipQuietDraws?: boolean;
+  matchAlertPlayers?: string;
+  matchRadarIntervalMin?: number;
+  backgroundRadarSyncEnabled?: boolean;
   defaultChannelWatermark?: string;
   defaultYoutubeSubscribePrompt?: boolean;
   defaultYoutubeSubscribeText?: string;
   defaultShowMoveHistoryRibbon?: boolean;
+}
+
+export interface BatchRenderJob {
+  id: string;
+  title: string;
+  game: ParsedGame;
+  settings: VideoSettings;
+  status: 'queued' | 'rendering' | 'done' | 'error';
+  progressPct?: number;
+  errorMessage?: string;
+  project?: VideoProject;
 }
 
 export interface YoutubeSeoPackage {

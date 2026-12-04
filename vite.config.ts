@@ -18,6 +18,7 @@ export default defineConfig(() => {
           'pwa-192x192.png',
           'pwa-512x512.png',
           'pwa-maskable-512x512.png',
+          'sw-radar.js',
         ],
         manifest: {
           name: 'SilentMate — Chess Video Studio',
@@ -51,6 +52,7 @@ export default defineConfig(() => {
         },
         workbox: {
           maximumFileSizeToCacheInBytes: 6 * 1024 * 1024,
+          importScripts: ['/sw-radar.js'],
           globPatterns: ['**/*.{js,css,html,ico,png,svg,jpg,wasm}'],
           runtimeCaching: [
             {

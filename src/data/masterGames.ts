@@ -177,4 +177,130 @@ export const CURATED_GAMES: CuratedGameEntry[] = [
 
 1. e4 e5 2. Nf3 Nc6 3. Bc4 Nf6 4. Ng5 d5 5. exd5 Nxd5 6. Nxf7 Kxf7 7. Qf3+ Ke6 8. Nc3 Nb4 9. Qe4 c6 10. a3 Na6 11. d4 Nc7 12. Qxe5+ Kf7 13. Nxd5 cxd5 14. Bxd5+ Nxd5 15. Bg5 Qd6 16. Qxd6 Bxd6 17. O-O-O 1-0`,
   },
+  {
+    id: 'immortal_game_1851',
+    titleEn: 'The Immortal Game — Anderssen vs Kieseritzky',
+    titleAr: 'المباراة الخالدة — أندرسن ضد كيزيريتسكي',
+    subtitleEn: 'London · 1851 · Double Rook & Queen Sacrifice',
+    subtitleAr: 'لندن · 1851 · تضحية بالرخين والوزير',
+    category: 'brilliancy',
+    pgn: `[Event "London Casual"]
+[Site "London ENG"]
+[Date "1851.06.21"]
+[Round "?"]
+[White "Adolf Anderssen"]
+[Black "Lionel Kieseritzky"]
+[WhiteElo "2600"]
+[BlackElo "2520"]
+[Result "1-0"]
+[ECO "C33"]
+[Opening "King's Gambit Accepted: Bishop's Gambit"]
+
+1. e4 e5 2. f4 exf4 3. Bc4 Qh4+ 4. Kf1 b5 5. Bxb5 Nf6 6. Nf3 Qh6 7. d3 Nh5 8. Nh4 Qg5 9. Nf5 c6 10. g4 Nf6 11. Rg1 cxb5 12. h4 Qg6 13. h5 Qg5 14. Qf3 Ng8 15. Bxf4 Qf6 16. Nc3 Bc5 17. Nd5 Qxb2 18. Bd6 Bxg1 19. e5 Qxa1+ 20. Ke2 Na6 21. Nxg7+ Kd8 22. Qf6+ Nxf6 23. Be7# 1-0`,
+  },
+  {
+    id: 'tal_botvinnik_1960_g6',
+    titleEn: 'Tal vs Botvinnik (Game 6) — The Wizard of Riga',
+    titleAr: 'ميخائيل تال ضد بوتفنيك (الجولة 6)',
+    subtitleEn: 'World Championship · 1960 · Legendary Knight Sacrifice',
+    subtitleAr: 'بطولة العالم · 1960 · تضحية تال الأسطورية',
+    category: 'world_championship',
+    pgn: `[Event "World Championship"]
+[Site "Moscow URS"]
+[Date "1960.03.26"]
+[Round "6"]
+[White "Mikhail Botvinnik"]
+[Black "Mikhail Tal"]
+[WhiteElo "2720"]
+[BlackElo "2740"]
+[Result "0-1"]
+[ECO "E69"]
+[Opening "King's Indian Defense: Fianchetto Variation"]
+
+1. c4 Nf6 2. Nf3 g6 3. g3 Bg7 4. Bg2 O-O 5. d4 d6 6. Nc3 Nbd7 7. O-O e5 8. e4 c6 9. h3 Qb6 10. d5 cxd5 11. cxd5 Nc5 12. Ne1 Bd7 13. Nd3 Nxd3 14. Qxd3 Rfc8 15. Rb1 Nh5 16. Be3 Qb4 17. Qe2 Rc4 18. Rfc1 Rac8 19. Kh2 f5 20. exf5 Bxf5 21. Ra1 Nf4 22. gxf4 exf4 23. Bd2 Qxb2 24. Rab1 f3 25. Rxb2 fxe2 26. Rb3 Rd4 27. Be1 Be5+ 28. Kg1 Bf4 29. Nxe2 Rxc1 30. Nxd4 Rxe1+ 31. Bf1 Be4 32. Ne2 Be5 33. f4 Bf6 34. Rxb7 Bxd5 35. Rc7 Bxa2 36. Rxa7 Bc4 37. Ra8+ Kf7 38. Ra7+ Ke6 39. Ra3 d5 40. Kf2 Bh4+ 41. Kg2 Kd6 42. Ng3 Bxg3 43. Bxc4 dxc4 44. Kxg3 Kd5 45. Ra7 c3 46. Rc7 Kd4 0-1`,
+  },
+  {
+    id: 'reti_alekhine_1925',
+    titleEn: 'Réti vs Alekhine — Baden-Baden Brilliancy',
+    titleAr: 'ريتي ضد أليخين — رائعة بادن بادن',
+    subtitleEn: 'Baden-Baden · 1925 · Tactical Combination',
+    subtitleAr: 'بادن بادن · 1925 · مناورة تكتيكية مذهلة',
+    category: 'tactical',
+    pgn: `[Event "Baden-Baden"]
+[Site "Baden-Baden GER"]
+[Date "1925.04.24"]
+[Round "8"]
+[White "Richard Reti"]
+[Black "Alexander Alekhine"]
+[WhiteElo "2610"]
+[BlackElo "2740"]
+[Result "0-1"]
+[ECO "A00"]
+[Opening "King's Fianchetto Opening"]
+
+1. g3 e5 2. Nf3 e4 3. Nd4 d5 4. d3 exd3 5. Qxd3 Nf6 6. Bg2 Bb4+ 7. Bd2 Bxd2+ 8. Nxd2 O-O 9. c4 Na6 10. cxd5 Nb4 11. Qc4 Nbxd5 12. N2b3 c6 13. O-O Re8 14. Rfd1 Bg4 15. Rd2 Qc8 16. Nc5 Bh3 17. Bf3 Bg4 18. Bg2 Bh3 19. Bf3 Bg4 20. Bh1 h5 21. b4 a6 22. Rc1 h4 23. a4 hxg3 24. hxg3 Qc7 25. b5 axb5 26. axb5 Re3 27. Nf3 cxb5 28. Qxb5 Nc3 29. Qxb7 Qxb7 30. Nxb7 Nxe2+ 31. Kh2 Ne4 32. Rc4 Nxf2 33. Bg2 Be6 34. Rcc2 Ng4+ 35. Kh3 Ne5+ 36. Kh2 Rxf3 37. Rxe2 Ng4+ 38. Kh3 Ne3+ 39. Kh2 Nxc2 40. Bxf3 Nd4 0-1`,
+  },
+  {
+    id: 'fischer_spassky_1972_g6',
+    titleEn: 'Fischer vs Spassky (Game 6) — Reykjavik 1972',
+    titleAr: 'بوبي فيشر ضد سباسكي (الجولة 6) — ريكيافيك',
+    subtitleEn: 'World Championship · 1972 · Strategic Masterpiece',
+    subtitleAr: 'بطولة العالم · 1972 · تحفة استراتيجية',
+    category: 'world_championship',
+    pgn: `[Event "World Championship"]
+[Site "Reykjavik ISL"]
+[Date "1972.07.23"]
+[Round "6"]
+[White "Robert James Fischer"]
+[Black "Boris Spassky"]
+[WhiteElo "2785"]
+[BlackElo "2660"]
+[Result "1-0"]
+[ECO "D59"]
+[Opening "Queen's Gambit Declined: Tartakower"]
+
+1. c4 e6 2. Nf3 d5 3. d4 Nf6 4. Nc3 Be7 5. Bg5 O-O 6. e3 h6 7. Bh4 b6 8. cxd5 Nxd5 9. Bxe7 Qxe7 10. Nxd5 exd5 11. Rc1 Be6 12. Qa4 c5 13. Qa3 Rc8 14. Bb5 a6 15. dxc5 bxc5 16. O-O Ra7 17. Be2 Nd7 18. Nd4 Qf8 19. Nxe6 fxe6 20. e4 d4 21. f4 Qe7 22. e5 Rb8 23. Bc4 Kh8 24. Qh3 Nf8 25. b3 a5 26. f5 exf5 27. Rxf5 Nh7 28. Rcf1 Qd8 29. Qg3 Re7 30. h4 Rbb7 31. e6 Rbc7 32. Qe5 Qe8 33. a4 Qd8 34. R1f2 Qe8 35. R2f3 Qd8 36. Bd3 Qe8 37. Qe4 Nf6 38. Rxf6 gxf6 39. Rxf6 Kg8 40. Bc4 Kh8 41. Qf4 1-0`,
+  },
+  {
+    id: 'karpov_kasparov_1985_g16',
+    titleEn: 'Karpov vs Kasparov (Game 16) — Octopus Knight',
+    titleAr: 'كاربوف ضد كاسباروف (الجولة 16) — حصان الأخطبوط',
+    subtitleEn: 'World Championship · 1985 · Moscow Brilliancy',
+    subtitleAr: 'بطولة العالم · 1985 · موسكو',
+    category: 'world_championship',
+    pgn: `[Event "World Championship"]
+[Site "Moscow URS"]
+[Date "1985.10.15"]
+[Round "16"]
+[White "Anatoly Karpov"]
+[Black "Garry Kasparov"]
+[WhiteElo "2720"]
+[BlackElo "2700"]
+[Result "0-1"]
+[ECO "B44"]
+[Opening "Sicilian Defense: Taimanov Variation"]
+
+1. e4 c5 2. Nf3 e6 3. d4 cxd4 4. Nxd4 Nc6 5. Nb5 d6 6. c4 Nf6 7. N1c3 a6 8. Na3 d5 9. cxd5 exd5 10. exd5 Nb4 11. Be2 Bc5 12. O-O O-O 13. Bf3 Bf5 14. Bg5 Re8 15. Qd2 b5 16. Rad1 Nd3 17. Nab1 h6 18. Bh4 b4 19. Na4 Bd6 20. Bg3 Rc8 21. b3 g5 22. Bxd6 Qxd6 23. g3 Nd7 24. Bg2 Qf6 25. a3 a5 26. axb4 axb4 27. Qa2 Bg6 28. d6 g4 29. Qd2 Kg7 30. f3 Qxd6 31. fxg4 Qd4+ 32. Kh1 Nf6 33. Rf4 Ne4 34. Qxd3 Nf2+ 35. Rxf2 Bxd3 36. Rfd2 Qe3 37. Rxd3 Rc1 38. Nb2 Qf2 39. Nd2 Rxd1+ 40. Nxd1 Re1+ 0-1`,
+  },
+  {
+    id: 'carlsen_karjakin_2016_tb4',
+    titleEn: 'Carlsen vs Karjakin — World Championship Checkmate',
+    titleAr: 'ماغنوس كارلسن ضد كارياكن — كش مات بطولة العالم',
+    subtitleEn: 'New York · 2016 · Iconic Qh6+! Queen Sacrifice',
+    subtitleAr: 'نيويورك · 2016 · تضحية الوزير الشهيرة Qh6+!',
+    category: 'checkmate',
+    pgn: `[Event "World Championship Rapid Tiebreak"]
+[Site "New York, NY USA"]
+[Date "2016.11.30"]
+[Round "4"]
+[White "Magnus Carlsen"]
+[Black "Sergey Karjakin"]
+[WhiteElo "2853"]
+[BlackElo "2772"]
+[Result "1-0"]
+[ECO "B54"]
+[Opening "Sicilian Defense: Prins Variation"]
+
+1. e4 c5 2. Nf3 d6 3. d4 cxd4 4. Nxd4 Nf6 5. f3 e5 6. Nb3 Be7 7. c4 a5 8. Be3 a4 9. Nc1 O-O 10. Nc3 Qa5 11. Qd2 Na6 12. Be2 Nc5 13. O-O Bd7 14. Rb1 Rfc8 15. b4 axb3 16. axb3 Qd8 17. Nd3 Ne6 18. Nb4 Bc6 19. Rfd1 h5 20. Bf1 h4 21. Qf2 Nd7 22. g3 Ra3 23. Bh3 Rca8 24. Nc2 R3a6 25. Nb4 Ra5 26. Nc2 b6 27. Rd2 Qc7 28. Rbd1 Bf8 29. gxh4 Nf4 30. Bxf4 exf4 31. Bxd7 Qxd7 32. Nb4 Ra3 33. Nxc6 Qxc6 34. Nb5 Rxb3 35. Nd4 Qxc4 36. Nxb3 Qxb3 37. Qe2 Be7 38. Kg2 Qe6 39. h5 Ra3 40. Rd3 Ra2 41. R3d2 Ra3 42. Rd3 Ra7 43. Rd5 Rc7 44. Qd2 Qf6 45. Rf5 Qh4 46. Rc1 Ra7 47. Qxf4 Ra2+ 48. Kh1 Qf2 49. Rc8+ Kh7 50. Qh6+ 1-0`,
+  },
 ];
