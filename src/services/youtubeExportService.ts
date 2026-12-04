@@ -1,10 +1,6 @@
 import type { Language, ParsedGame, VideoSettings, YoutubeSeoPackage } from '../types/chess';
 import { computeTimeline } from './videoFrameRenderer';
-
-function resolveApiBaseUrl(): string {
-  const configured = import.meta.env.VITE_API_BASE_URL;
-  return typeof configured === 'string' ? configured.trim().replace(/\/+$/, '') : '';
-}
+import { canReachBackendApi, resolveApiUrl } from './androidNativeService';
 
 function formatSrtTimestamp(sec: number): string {
   const safe = Math.max(0, sec);
@@ -388,8 +384,10 @@ export async function generateAiYoutubeSeoPackage(
   lang: Language
 ): Promise<YoutubeSeoPackage> {
   const fallback = buildSmartYoutubeSeoPackage(game, settings, lang);
-  const apiBase = resolveApiBaseUrl();
-  const endpoint = apiBase ? `${apiBase}/api/youtube-seo` : '/api/youtube-seo';
+  if (!canReachBackendApi()) {
+    return fallback;
+  }
+  const endpoint = resolveApiUrl('/api/youtube-seo');
 
   try {
     const res = await fetch(endpoint, {

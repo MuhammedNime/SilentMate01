@@ -844,13 +844,26 @@ function scheduleGhostPing(ctx: BaseAudioContext, dest: AudioNode, time: number,
   osc.stop(time + 0.28);
 }
 
+function createSafeOfflineAudioContext(durationSec: number): OfflineAudioContext {
+  const candidates = [SAMPLE_RATE, 48000];
+  let lastErr: unknown;
+  for (const rate of candidates) {
+    try {
+      const totalSamples = Math.max(rate, Math.ceil(durationSec * rate));
+      return new OfflineAudioContext(2, totalSamples, rate);
+    } catch (err) {
+      lastErr = err;
+    }
+  }
+  throw lastErr instanceof Error ? lastErr : new Error('OfflineAudioContext unavailable');
+}
+
 export async function renderGameAudioBuffer(
   game: ParsedGame,
   settings: VideoSettings
 ): Promise<AudioBuffer> {
   const timeline = computeTimeline(game, settings);
-  const totalSamples = Math.max(SAMPLE_RATE, Math.ceil(timeline.totalDuration * SAMPLE_RATE));
-  const offline = new OfflineAudioContext(2, totalSamples, SAMPLE_RATE);
+  const offline = createSafeOfflineAudioContext(timeline.totalDuration);
 
   const master = offline.createGain();
   master.gain.value = 0.9;
@@ -874,6 +887,7 @@ export async function renderGameAudioBuffer(
     const coveredPlies = new Set<number>();
     let hasIntroVoice = false;
     let hasOutroVoice = false;
+    let decodedClipCount = 0;
 
     for (const anchor of timeline.storyAnchors) {
       if (!anchor.audioBase64) continue;
@@ -902,6 +916,10 @@ export async function renderGameAudioBuffer(
           for (let p = anchor.startPly; p <= anchor.endPly; p++) {
             coveredPlies.add(p);
           }
+        }
+        decodedClipCount++;
+        if (decodedClipCount % 5 === 0) {
+          await new Promise<void>((r) => setTimeout(r, 0));
         }
       } catch {
         // skip corrupted/empty clip safely
@@ -952,6 +970,10 @@ export async function renderGameAudioBuffer(
           src.start(startAt, 0, playDur);
 
           duckWindows.push({ start: startAt, end: startAt + playDur });
+          decodedClipCount++;
+          if (decodedClipCount % 5 === 0) {
+            await new Promise<void>((r) => setTimeout(r, 0));
+          }
         } catch {
           // skip corrupted/empty clip safely
         }

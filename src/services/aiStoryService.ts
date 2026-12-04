@@ -6,11 +6,7 @@ import type {
   VideoSettings,
 } from '../types/chess';
 import { formatEval } from './chessService';
-
-function resolveApiBaseUrl(): string {
-  const configured = import.meta.env.VITE_API_BASE_URL;
-  return typeof configured === 'string' ? configured.trim().replace(/\/+$/, '') : '';
-}
+import { resolveApiUrl } from './androidNativeService';
 
 export async function generateAiStoryScript(
   game: ParsedGame,
@@ -18,8 +14,7 @@ export async function generateAiStoryScript(
   lang: Language,
   styleMode: CommentaryStyleMode
 ): Promise<StoryNarrationSegment[]> {
-  const apiBase = resolveApiBaseUrl();
-  const endpoint = apiBase ? `${apiBase}/api/ai-story` : '/api/ai-story';
+  const endpoint = resolveApiUrl('/api/ai-story');
 
   const movesPayload = game.moves.map((m) => ({
     ply: m.ply,

@@ -36,29 +36,51 @@ export const VideoPlayerModal: React.FC<VideoPlayerModalProps> = ({
 
   const handleDownload = async () => {
     if (!project.mp4Blob) return;
-    const res = await saveAndShareBlob({
-      blob: project.mp4Blob,
-      filename: `${project.name}.mp4`,
-      mimeType: 'video/mp4',
-      title: project.name,
-      shareImmediately: false,
-    });
-    if (res.method === 'native-saved') {
-      setActionNotice(lang === 'ar' ? `تم الحفظ في ${res.path}` : `Saved to ${res.path}`);
-      setTimeout(() => setActionNotice(null), 2800);
+    const ext = project.fileExtension || 'mp4';
+    const mime = project.mimeType || 'video/mp4';
+    setActionNotice(lang === 'ar' ? 'جاري حفظ الفيديو...' : 'Saving video...');
+    try {
+      const res = await saveAndShareBlob({
+        blob: project.mp4Blob,
+        filename: `${project.name}.${ext}`,
+        mimeType: mime,
+        title: project.name,
+        shareImmediately: false,
+        onProgress: (pct) => {
+          setActionNotice(lang === 'ar' ? `جاري الحفظ... ${pct}%` : `Saving... ${pct}%`);
+        },
+      });
+      setActionNotice(
+        res.method === 'native-saved'
+          ? lang === 'ar'
+            ? `تم الحفظ في ${res.path}`
+            : `Saved to ${res.path}`
+          : lang === 'ar'
+          ? 'تم بدء التنزيل'
+          : 'Download started'
+      );
+      setTimeout(() => setActionNotice(null), 3200);
+    } catch (err) {
+      setActionNotice(err instanceof Error ? err.message : 'Save failed');
     }
   };
 
   const handleShare = async () => {
     if (!project.mp4Blob) return;
-    await saveAndShareBlob({
-      blob: project.mp4Blob,
-      filename: `${project.name}.mp4`,
-      mimeType: 'video/mp4',
-      title: project.name,
-      text: `${project.game.title} — Created with SilentMate`,
-      shareImmediately: true,
-    });
+    const ext = project.fileExtension || 'mp4';
+    const mime = project.mimeType || 'video/mp4';
+    try {
+      await saveAndShareBlob({
+        blob: project.mp4Blob,
+        filename: `${project.name}.${ext}`,
+        mimeType: mime,
+        title: project.name,
+        text: `${project.game.title} — Created with SilentMate`,
+        shareImmediately: true,
+      });
+    } catch (err) {
+      setActionNotice(err instanceof Error ? err.message : 'Share failed');
+    }
   };
 
   return (

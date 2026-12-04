@@ -56,6 +56,7 @@ import {
 import { VIRAL_TRAPS, buildPlaylistFromTraps } from '../data/viralTraps';
 import type { Translations } from '../i18n/translations';
 import {
+  resolveApiUrl,
   saveAndShareBlob,
   synthesizeSpeechClip,
   triggerHaptic,
@@ -259,6 +260,7 @@ export const VideoStudio: React.FC<VideoStudioProps> = ({
   });
   const [renderedProject, setRenderedProject] = useState<VideoProject | null>(null);
   const [renderError, setRenderError] = useState<string | null>(null);
+  const [saveStatusMsg, setSaveStatusMsg] = useState<string | null>(null);
   const renderAbortRef = useRef<AbortController | null>(null);
 
   // Dual Export (16:9 + 9:16), Batch Queue, GIF Climax, Novelty & OBS Overlay
@@ -1539,7 +1541,7 @@ export const VideoStudio: React.FC<VideoStudioProps> = ({
     setFetchingUrl(true);
     setImportError(null);
     try {
-      const res = await fetch('/api/import-url', {
+      const res = await fetch(resolveApiUrl('/api/import-url'), {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({ url: urlInput.trim() }),
@@ -1659,12 +1661,15 @@ export const VideoStudio: React.FC<VideoStudioProps> = ({
         durationSec: result.durationSec,
         fileSizeBytes: result.mp4Blob.size,
         encoderUsed: result.encoderUsed,
+        mimeType: result.mimeType,
+        fileExtension: result.fileExtension,
         thumbnailDataUrl: result.thumbnailDataUrl,
         mp4Blob: result.mp4Blob,
       };
 
       onProjectSaved(project);
       setRenderedProject(project);
+      setSaveStatusMsg(null);
       triggerHaptic('success').catch(() => {});
     } catch (err) {
       const msg = err instanceof Error ? err.message : 'Video generation failed.';
@@ -1675,15 +1680,39 @@ export const VideoStudio: React.FC<VideoStudioProps> = ({
     }
   };
 
-  const handleDownloadMp4 = (proj: VideoProject) => {
+  const handleDownloadMp4 = async (proj: VideoProject) => {
     if (!proj.mp4Blob) return;
-    saveAndShareBlob({
-      blob: proj.mp4Blob,
-      filename: `${proj.name}.mp4`,
-      mimeType: 'video/mp4',
-      title: proj.name,
-      shareImmediately: false,
-    }).catch(() => {});
+    const ext = proj.fileExtension || 'mp4';
+    const mime = proj.mimeType || 'video/mp4';
+    setRenderError(null);
+    setSaveStatusMsg(lang === 'ar' ? 'جاري حفظ الفيديو على الجهاز...' : 'Saving video file...');
+    try {
+      const res = await saveAndShareBlob({
+        blob: proj.mp4Blob,
+        filename: `${proj.name}.${ext}`,
+        mimeType: mime,
+        title: proj.name,
+        shareImmediately: false,
+        onProgress: (pct) => {
+          setSaveStatusMsg(
+            lang === 'ar' ? `جاري كتابة الملف... ${pct}%` : `Writing file... ${pct}%`
+          );
+        },
+      });
+      setSaveStatusMsg(
+        res.method === 'native-saved'
+          ? lang === 'ar'
+            ? `✅ تم حفظ الفيديو في ${res.path}`
+            : `✅ Saved video to ${res.path}`
+          : lang === 'ar'
+          ? '✅ تم بدء تنزيل الفيديو'
+          : '✅ Video download started'
+      );
+      setTimeout(() => setSaveStatusMsg(null), 4000);
+    } catch (err) {
+      setSaveStatusMsg(null);
+      setRenderError(err instanceof Error ? err.message : 'Failed to save video file.');
+    }
   };
 
   const handleExportGifClimax = async () => {
@@ -1752,6 +1781,8 @@ export const VideoStudio: React.FC<VideoStudioProps> = ({
         durationSec: wideRes.durationSec,
         fileSizeBytes: wideRes.mp4Blob.size,
         encoderUsed: wideRes.encoderUsed,
+        mimeType: wideRes.mimeType,
+        fileExtension: wideRes.fileExtension,
         thumbnailDataUrl: wideRes.thumbnailDataUrl,
         mp4Blob: wideRes.mp4Blob,
       };
@@ -1787,6 +1818,8 @@ export const VideoStudio: React.FC<VideoStudioProps> = ({
         durationSec: shortsRes.durationSec,
         fileSizeBytes: shortsRes.mp4Blob.size,
         encoderUsed: shortsRes.encoderUsed,
+        mimeType: shortsRes.mimeType,
+        fileExtension: shortsRes.fileExtension,
         thumbnailDataUrl: shortsRes.thumbnailDataUrl,
         mp4Blob: shortsRes.mp4Blob,
       };
@@ -1857,6 +1890,8 @@ export const VideoStudio: React.FC<VideoStudioProps> = ({
             durationSec: res.durationSec,
             fileSizeBytes: res.mp4Blob.size,
             encoderUsed: res.encoderUsed,
+            mimeType: res.mimeType,
+            fileExtension: res.fileExtension,
             thumbnailDataUrl: res.thumbnailDataUrl,
             mp4Blob: res.mp4Blob,
           };
@@ -2372,6 +2407,12 @@ export const VideoStudio: React.FC<VideoStudioProps> = ({
           {renderError && (
             <div className="rounded-xl border border-red-500/30 bg-red-950/30 p-3.5 text-xs text-red-200">
               {renderError}
+            </div>
+          )}
+
+          {saveStatusMsg && (
+            <div className="rounded-xl border border-emerald-500/30 bg-emerald-950/30 px-3.5 py-2.5 text-xs text-emerald-200">
+              {saveStatusMsg}
             </div>
           )}
 

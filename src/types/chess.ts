@@ -331,7 +331,7 @@ export type CaptionBgStyle = 'dark' | 'gold' | 'crimson' | 'emerald' | 'neon' | 
 
 export type AspectRatio = '16:9' | '9:16' | '1:1';
 export type VideoResolution = '720p' | '1080p';
-export type EncoderPreference = 'auto' | 'webcodecs' | 'ffmpeg';
+export type EncoderPreference = 'auto' | 'webcodecs' | 'mediarecorder' | 'ffmpeg';
 export type GeminiVoiceId = 'Fenrir' | 'Charon' | 'Kore' | 'Puck' | 'Zephyr';
 export type CommentaryStyleMode = 'shorts' | 'deep';
 
@@ -523,7 +523,9 @@ export interface VideoProject {
   settings: VideoSettings;
   durationSec: number;
   fileSizeBytes?: number;
-  encoderUsed?: 'webcodecs' | 'ffmpeg';
+  encoderUsed?: 'webcodecs' | 'mediarecorder' | 'ffmpeg';
+  mimeType?: string;
+  fileExtension?: 'mp4' | 'webm';
   thumbnailDataUrl?: string;
   mp4Blob?: Blob;
 }
@@ -703,6 +705,6 @@ export interface RenderProgress {
   totalFrames: number;
   elapsedSec: number;
   etaSec: number;
-  encoder: 'webcodecs' | 'ffmpeg';
+  encoder: 'webcodecs' | 'mediarecorder' | 'ffmpeg';
   message: string;
 }

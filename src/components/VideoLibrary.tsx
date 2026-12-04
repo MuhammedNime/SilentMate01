@@ -31,32 +31,54 @@ export const VideoLibrary: React.FC<VideoLibraryProps> = ({
 
   const handleDownload = async (proj: VideoProject) => {
     if (!proj.mp4Blob) return;
-    const res = await saveAndShareBlob({
-      blob: proj.mp4Blob,
-      filename: `${proj.name}.mp4`,
-      mimeType: 'video/mp4',
-      title: proj.name,
-      shareImmediately: false,
-    });
-    if (res.method === 'native-saved') {
-      setShareStatus(lang === 'ar' ? `تم حفظ الفيديو في ${res.path}` : `Saved MP4 to ${res.path}`);
-      setTimeout(() => setShareStatus(null), 2600);
+    const ext = proj.fileExtension || 'mp4';
+    const mime = proj.mimeType || 'video/mp4';
+    setShareStatus(lang === 'ar' ? 'جاري حفظ الفيديو...' : 'Saving video...');
+    try {
+      const res = await saveAndShareBlob({
+        blob: proj.mp4Blob,
+        filename: `${proj.name}.${ext}`,
+        mimeType: mime,
+        title: proj.name,
+        shareImmediately: false,
+        onProgress: (pct) => {
+          setShareStatus(lang === 'ar' ? `جاري الحفظ... ${pct}%` : `Saving... ${pct}%`);
+        },
+      });
+      setShareStatus(
+        res.method === 'native-saved'
+          ? lang === 'ar'
+            ? `تم حفظ الفيديو في ${res.path}`
+            : `Saved video to ${res.path}`
+          : lang === 'ar'
+          ? 'تم بدء تنزيل الفيديو'
+          : 'Download started'
+      );
+      setTimeout(() => setShareStatus(null), 3200);
+    } catch (err) {
+      setShareStatus(err instanceof Error ? err.message : 'Save failed');
     }
   };
 
   const handleShare = async (proj: VideoProject) => {
     if (!proj.mp4Blob) return;
-    const res = await saveAndShareBlob({
-      blob: proj.mp4Blob,
-      filename: `${proj.name}.mp4`,
-      mimeType: 'video/mp4',
-      title: proj.name,
-      text: `${proj.game.title} — Created with SilentMate`,
-      shareImmediately: true,
-    });
-    if (res.method === 'web-download') {
-      setShareStatus(lang === 'ar' ? 'تم تنزيل الفيديو للمشاركة' : 'Downloaded MP4 for sharing');
-      setTimeout(() => setShareStatus(null), 2200);
+    const ext = proj.fileExtension || 'mp4';
+    const mime = proj.mimeType || 'video/mp4';
+    try {
+      const res = await saveAndShareBlob({
+        blob: proj.mp4Blob,
+        filename: `${proj.name}.${ext}`,
+        mimeType: mime,
+        title: proj.name,
+        text: `${proj.game.title} — Created with SilentMate`,
+        shareImmediately: true,
+      });
+      if (res.method === 'web-download') {
+        setShareStatus(lang === 'ar' ? 'تم تنزيل الفيديو للمشاركة' : 'Downloaded video for sharing');
+        setTimeout(() => setShareStatus(null), 2200);
+      }
+    } catch (err) {
+      setShareStatus(err instanceof Error ? err.message : 'Share failed');
     }
   };
 

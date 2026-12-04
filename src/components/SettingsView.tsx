@@ -556,19 +556,40 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
 
         <div className="pt-2 border-t border-white/8">
           <label className="block text-xs font-bold text-white mb-2">{t.settings.encoderConfig}</label>
-          <div className="grid grid-cols-1 sm:grid-cols-3 gap-2">
+          <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
             {(
               [
-                ['auto', 'Auto (WebCodecs / FFmpeg)'],
-                ['webcodecs', 'Browser WebCodecs'],
-                ['ffmpeg', 'Server FFmpeg H.264'],
+                [
+                  'auto',
+                  lang === 'ar'
+                    ? 'تلقائي ذكي (WebCodecs / الأندرويد الآمن)'
+                    : 'Auto Smart (WebCodecs + Safe Fallback)',
+                ],
+                [
+                  'webcodecs',
+                  lang === 'ar'
+                    ? 'WebCodecs MP4 السريع'
+                    : 'Hardware WebCodecs MP4',
+                ],
+                [
+                  'mediarecorder',
+                  lang === 'ar'
+                    ? 'البث الآمن للأندرويد (بدون انترنت / بدون تجميد)'
+                    : 'Safe Stream Capture (100% Offline)',
+                ],
+                [
+                  'ffmpeg',
+                  lang === 'ar'
+                    ? 'خادم FFmpeg H.264 (يتطلب سيرفر)'
+                    : 'Server FFmpeg H.264',
+                ],
               ] as Array<[EncoderPreference, string]>
             ).map(([val, label]) => (
               <button
                 key={val}
                 type="button"
                 onClick={() => patch({ encoderPreference: val })}
-                className={`py-2.5 px-3 rounded-lg border text-xs font-semibold cursor-pointer ${
+                className={`py-2.5 px-3 rounded-lg border text-xs font-semibold text-start cursor-pointer ${
                   settings.encoderPreference === val
                     ? 'border-[#D4A853] bg-[#D4A853]/15 text-[#D4A853]'
                     : 'border-white/10 bg-[#0B0D11] text-gray-300'

@@ -101,9 +101,7 @@ export async function generateClimaxAnimatedGif(
     });
 
     options.onProgress?.(Math.min(99, Math.round(((i + 1) / frameCount) * 100)));
-    if (i % 3 === 0) {
-      await new Promise((r) => setTimeout(r, 0));
-    }
+    await new Promise((r) => setTimeout(r, 0));
   }
 
   gif.finish();

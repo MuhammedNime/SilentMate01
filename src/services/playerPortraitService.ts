@@ -1,4 +1,5 @@
 import { CHESS_PLAYERS_DB, type ChessPlayerPortraitEntry } from '../data/chessPlayersDb';
+import { canReachBackendApi, resolveApiUrl } from './androidNativeService';
 
 const TITLE_REGEX = /^(?:gm|wgm|im|wim|fm|wfm|cm|wcm|nm|wnm|agm|aim|afm|acm)\s+/i;
 
@@ -307,9 +308,19 @@ export async function resolvePlayerPortraitUrl(rawName?: string): Promise<string
   const existingReq = inflightLookups.get(key);
   if (existingReq) return existingReq;
 
+  if (!canReachBackendApi()) {
+    remoteLookupCache.set(key, null);
+    return null;
+  }
+
   const req = (async () => {
+    const ctrl = new AbortController();
+    const timer = window.setTimeout(() => ctrl.abort(), 4500);
     try {
-      const res = await fetch(`/api/player-portrait?name=${encodeURIComponent(rawName.trim())}`);
+      const res = await fetch(
+        resolveApiUrl(`/api/player-portrait?name=${encodeURIComponent(rawName.trim())}`),
+        { signal: ctrl.signal }
+      );
       if (!res.ok) {
         remoteLookupCache.set(key, null);
         return null;
@@ -324,6 +335,7 @@ export async function resolvePlayerPortraitUrl(rawName?: string): Promise<string
       remoteLookupCache.set(key, null);
       return null;
     } finally {
+      window.clearTimeout(timer);
       inflightLookups.delete(key);
     }
   })();

@@ -124,13 +124,27 @@ export async function triggerHaptic(kind: HapticKind = 'tap', enabled?: boolean)
   }
 }
 
-async function blobToBase64(blob: Blob): Promise<string> {
-  const buffer = await blob.arrayBuffer();
+export function resolveApiBaseUrl(): string {
+  const configured = import.meta.env.VITE_API_BASE_URL;
+  return typeof configured === 'string' ? configured.trim().replace(/\/+$/, '') : '';
+}
+
+export function resolveApiUrl(path: string): string {
+  const normalized = path.startsWith('/') ? path : `/${path}`;
+  const base = resolveApiBaseUrl();
+  return base ? `${base}${normalized}` : normalized;
+}
+
+export function canReachBackendApi(): boolean {
+  return !isNativeAndroid() || Boolean(resolveApiBaseUrl());
+}
+
+function arrayBufferToBase64(buffer: ArrayBuffer): string {
   const bytes = new Uint8Array(buffer);
-  const chunkSize = 0x8000;
+  const subChunkSize = 0x8000;
   let binary = '';
-  for (let i = 0; i < bytes.length; i += chunkSize) {
-    const slice = bytes.subarray(i, Math.min(i + chunkSize, bytes.length));
+  for (let i = 0; i < bytes.length; i += subChunkSize) {
+    const slice = bytes.subarray(i, Math.min(i + subChunkSize, bytes.length));
     binary += String.fromCharCode(...slice);
   }
   return btoa(binary);
@@ -141,6 +155,102 @@ function sanitizeFileName(name: string): string {
   return cleaned || `silentmate_${Date.now()}`;
 }
 
+async function ensureNativeWriteDirectory(
+  preferDocuments: boolean
+): Promise<{ directory: Directory; prefixLabel: string }> {
+  if (!preferDocuments) {
+    return { directory: Directory.Cache, prefixLabel: 'Cache' };
+  }
+
+  try {
+    const perms = await Filesystem.checkPermissions();
+    if (perms.publicStorage !== 'granted') {
+      await Filesystem.requestPermissions().catch(() => {});
+    }
+  } catch {
+    // Android 11+ scoped storage may not require or expose runtime publicStorage permission
+  }
+
+  try {
+    await Filesystem.mkdir({
+      path: 'SilentMate',
+      directory: Directory.Documents,
+      recursive: true,
+    });
+    return { directory: Directory.Documents, prefixLabel: 'Documents/SilentMate' };
+  } catch {
+    try {
+      await Filesystem.mkdir({
+        path: 'SilentMate',
+        directory: Directory.External,
+        recursive: true,
+      });
+      return { directory: Directory.External, prefixLabel: 'Android/data/SilentMate' };
+    } catch {
+      return { directory: Directory.Data, prefixLabel: 'AppStorage/SilentMate' };
+    }
+  }
+}
+
+async function writeBlobInChunksNative(
+  blob: Blob,
+  relativePath: string,
+  directory: Directory,
+  onProgress?: (pct: number) => void
+): Promise<string> {
+  // Strictly divisible by 3 so every base64 chunk concatenates cleanly at byte boundaries without mid-stream '=' padding
+  const CHUNK_SIZE = 384 * 1024;
+  const totalBytes = blob.size;
+
+  if (totalBytes === 0) {
+    const res = await Filesystem.writeFile({
+      path: relativePath,
+      data: '',
+      directory,
+      recursive: true,
+    });
+    onProgress?.(100);
+    return res.uri;
+  }
+
+  let fileUri = '';
+  let offset = 0;
+  let chunkIndex = 0;
+
+  while (offset < totalBytes) {
+    const end = Math.min(offset + CHUNK_SIZE, totalBytes);
+    const sliceBuf = await blob.slice(offset, end).arrayBuffer();
+    const b64Chunk = arrayBufferToBase64(sliceBuf);
+
+    if (chunkIndex === 0) {
+      const writeRes = await Filesystem.writeFile({
+        path: relativePath,
+        data: b64Chunk,
+        directory,
+        recursive: true,
+      });
+      fileUri = writeRes.uri;
+    } else {
+      await Filesystem.appendFile({
+        path: relativePath,
+        data: b64Chunk,
+        directory,
+      });
+    }
+
+    offset = end;
+    chunkIndex++;
+    onProgress?.(Math.min(100, Math.round((offset / totalBytes) * 100)));
+
+    // Yield back to UI thread between native bridge writes to prevent ANRs on large MP4s
+    if (offset < totalBytes) {
+      await new Promise<void>((r) => setTimeout(r, 0));
+    }
+  }
+
+  return fileUri;
+}
+
 export async function saveAndShareBlob(options: {
   blob: Blob;
   filename: string;
@@ -148,46 +258,33 @@ export async function saveAndShareBlob(options: {
   title?: string;
   text?: string;
   shareImmediately?: boolean;
+  onProgress?: (percent: number) => void;
 }): Promise<{ method: 'native-share' | 'native-saved' | 'web-share' | 'web-download'; path?: string }> {
   const safeName = sanitizeFileName(options.filename);
 
   if (isNativePlatform()) {
-    const base64Data = await blobToBase64(options.blob);
-    const dir = options.shareImmediately ? Directory.Cache : Directory.Documents;
+    const target = await ensureNativeWriteDirectory(!options.shareImmediately);
     const relativePath = options.shareImmediately ? safeName : `SilentMate/${safeName}`;
-
-    if (!options.shareImmediately) {
-      try {
-        await Filesystem.mkdir({
-          path: 'SilentMate',
-          directory: Directory.Documents,
-          recursive: true,
-        });
-      } catch {
-        // Directory may already exist
-      }
-    }
-
-    const writeRes = await Filesystem.writeFile({
-      path: relativePath,
-      data: base64Data,
-      directory: dir,
-      recursive: true,
-    });
+    const fileUri = await writeBlobInChunksNative(
+      options.blob,
+      relativePath,
+      target.directory,
+      options.onProgress
+    );
 
     if (options.shareImmediately) {
       await Share.share({
         title: options.title || safeName,
         text: options.text || 'Created with SilentMate Chess Studio',
-        url: writeRes.uri,
+        url: fileUri,
         dialogTitle: options.title || safeName,
       });
       triggerHaptic('success').catch(() => {});
-      return { method: 'native-share', path: writeRes.uri };
+      return { method: 'native-share', path: fileUri };
     }
 
     triggerHaptic('success').catch(() => {});
-    return { method: 'native-saved', path: `Documents/SilentMate/${safeName}` };
+    return { method: 'native-saved', path: `${target.prefixLabel}/${safeName}` };
   }
 
   if (options.shareImmediately) {
@@ -226,25 +323,13 @@ export async function saveTextFileNative(options: {
   const safeName = sanitizeFileName(options.filename);
 
   if (isNativePlatform()) {
-    const dir = options.shareImmediately ? Directory.Cache : Directory.Documents;
+    const target = await ensureNativeWriteDirectory(!options.shareImmediately);
     const relativePath = options.shareImmediately ? safeName : `SilentMate/${safeName}`;
-
-    if (!options.shareImmediately) {
-      try {
-        await Filesystem.mkdir({
-          path: 'SilentMate',
-          directory: Directory.Documents,
-          recursive: true,
-        });
-      } catch {
-        // Directory may already exist
-      }
-    }
 
     const writeRes = await Filesystem.writeFile({
       path: relativePath,
       data: options.content,
-      directory: dir,
+      directory: target.directory,
       encoding: Encoding.UTF8,
       recursive: true,
     });
@@ -260,7 +345,7 @@ export async function saveTextFileNative(options: {
     }
 
     triggerHaptic('success').catch(() => {});
-    return { method: 'native-saved', path: `Documents/SilentMate/${safeName}` };
+    return { method: 'native-saved', path: `${target.prefixLabel}/${safeName}` };
   }
 
   const blob = new Blob([options.content], { type: 'text/plain;charset=utf-8' });
@@ -284,11 +369,6 @@ interface SilentMateTtsPlugin {
 
 const SilentMateTts = registerPlugin<SilentMateTtsPlugin>('SilentMateTts');
 
-function resolveApiBaseUrl(): string {
-  const configured = import.meta.env.VITE_API_BASE_URL;
-  return typeof configured === 'string' ? configured.trim().replace(/\/+$/, '') : '';
-}
-
 export async function synthesizeSpeechClip(
   text: string,
   lang: 'en' | 'ar',
@@ -299,10 +379,9 @@ export async function synthesizeSpeechClip(
 ): Promise<{ audioBase64: string; source: 'gemini-tts' | 'android-tts' }> {
   const voiceName: GeminiVoiceId = options?.voiceName || (lang === 'ar' ? 'Charon' : 'Fenrir');
   const style = options?.style;
-  const apiBase = resolveApiBaseUrl();
 
-  if (!isNativeAndroid() || Boolean(apiBase)) {
-    const endpoint = apiBase ? `${apiBase}/api/tts` : '/api/tts';
+  if (canReachBackendApi()) {
+    const endpoint = resolveApiUrl('/api/tts');
     try {
       const res = await fetch(endpoint, {
         method: 'POST',

@@ -809,13 +809,30 @@ function loadImageCached(src?: string): Promise<HTMLImageElement | null> {
     return Promise.resolve(imageCache.get(src)!);
   }
   return new Promise((resolve) => {
+    let settled = false;
     const img = new Image();
-    img.crossOrigin = 'anonymous';
-    img.onload = () => {
-      imageCache.set(src, img);
-      resolve(img);
+    const timer =
+      typeof window !== 'undefined'
+        ? window.setTimeout(() => {
+            if (settled) return;
+            settled = true;
+            resolve(null);
+          }, 4500)
+        : 0;
+
+    const finish = (result: HTMLImageElement | null) => {
+      if (settled) return;
+      settled = true;
+      if (timer) window.clearTimeout(timer);
+      if (result) {
+        imageCache.set(src, result);
+      }
+      resolve(result);
     };
-    img.onerror = () => resolve(null);
+
+    img.crossOrigin = 'anonymous';
+    img.onload = () => finish(img.naturalWidth > 0 ? img : null);
+    img.onerror = () => finish(null);
     img.src = src;
   });
 }
@@ -1749,6 +1766,8 @@ function drawCustomLogo(
   ctx.restore();
 }
 
+const ATTACK_HEATMAP_CACHE = new Map<string, Array<{ sq: string; isKing: boolean }>>();
+
 function drawXRayAttackHeatmap(
   ctx: CanvasRenderingContext2D,
   fen: string,
@@ -1760,44 +1779,59 @@ function drawXRayAttackHeatmap(
   timeSec: number
 ) {
   try {
-    const chess = new Chess(fen);
-    const board = chess.board();
-    let kingFile = -1;
-    let kingRank = -1;
-    for (let r = 0; r < 8; r++) {
-      for (let c = 0; c < 8; c++) {
-        const cell = board[r][c];
-        if (cell && cell.type === 'k' && cell.color === defenderColor) {
-          kingFile = c;
-          kingRank = 8 - r;
-          break;
+    const cacheKey = `${fen}_${defenderColor}`;
+    let attackedList = ATTACK_HEATMAP_CACHE.get(cacheKey);
+    if (!attackedList) {
+      attackedList = [];
+      const chess = new Chess(fen);
+      const board = chess.board();
+      let kingFile = -1;
+      let kingRank = -1;
+      for (let r = 0; r < 8; r++) {
+        for (let c = 0; c < 8; c++) {
+          const cell = board[r][c];
+          if (cell && cell.type === 'k' && cell.color === defenderColor) {
+            kingFile = c;
+            kingRank = 8 - r;
+            break;
+          }
+        }
+        if (kingFile >= 0) break;
+      }
+      if (kingFile >= 0) {
+        const attackerColor = defenderColor === 'w' ? 'b' : 'w';
+        for (let df = -1; df <= 1; df++) {
+          for (let dr = -1; dr <= 1; dr++) {
+            const f = kingFile + df;
+            const rk = kingRank + dr;
+            if (f < 0 || f > 7 || rk < 1 || rk > 8) continue;
+            const sq = `${String.fromCharCode(97 + f)}${rk}` as Parameters<Chess['isAttacked']>[0];
+            if (chess.isAttacked(sq, attackerColor)) {
+              attackedList.push({ sq, isKing: df === 0 && dr === 0 });
+            }
+          }
         }
       }
-      if (kingFile >= 0) break;
+      if (ATTACK_HEATMAP_CACHE.size > 400) {
+        const firstKey = ATTACK_HEATMAP_CACHE.keys().next().value;
+        if (firstKey) ATTACK_HEATMAP_CACHE.delete(firstKey);
+      }
+      ATTACK_HEATMAP_CACHE.set(cacheKey, attackedList);
     }
-    if (kingFile < 0) return;
 
-    const attackerColor = defenderColor === 'w' ? 'b' : 'w';
+    if (attackedList.length === 0) return;
     const pulse = 0.28 + 0.1 * Math.sin(timeSec * 6.5);
 
     ctx.save();
-    for (let df = -1; df <= 1; df++) {
-      for (let dr = -1; dr <= 1; dr++) {
-        const f = kingFile + df;
-        const rk = kingRank + dr;
-        if (f < 0 || f > 7 || rk < 1 || rk > 8) continue;
-        const sq = `${String.fromCharCode(97 + f)}${rk}` as Parameters<Chess['isAttacked']>[0];
-        if (chess.isAttacked(sq, attackerColor)) {
-          const g = squareToGrid(sq, flipped);
-          const sx = boardX + g.col * squareSize;
-          const sy = boardY + g.row * squareSize;
-          ctx.fillStyle = `rgba(239, 68, 68, ${df === 0 && dr === 0 ? pulse + 0.16 : pulse})`;
-          ctx.fillRect(sx, sy, squareSize, squareSize);
-          ctx.strokeStyle = 'rgba(248, 113, 113, 0.7)';
-          ctx.lineWidth = Math.max(1, squareSize * 0.035);
-          ctx.strokeRect(sx + 1, sy + 1, squareSize - 2, squareSize - 2);
-        }
-      }
+    ctx.strokeStyle = 'rgba(248, 113, 113, 0.7)';
+    ctx.lineWidth = Math.max(1, squareSize * 0.035);
+    for (const item of attackedList) {
+      const g = squareToGrid(item.sq, flipped);
+      const sx = boardX + g.col * squareSize;
+      const sy = boardY + g.row * squareSize;
+      ctx.fillStyle = `rgba(239, 68, 68, ${item.isKing ? pulse + 0.16 : pulse})`;
+      ctx.fillRect(sx, sy, squareSize, squareSize);
+      ctx.strokeRect(sx + 1, sy + 1, squareSize - 2, squareSize - 2);
     }
     ctx.restore();
   } catch {
@@ -2007,6 +2041,8 @@ function renderChapterTransitionSlate(
 }
 
 const BG_STAGE_CACHE = new Map<string, HTMLCanvasElement>();
+const BOARD_FRAME_CACHE = new Map<string, { canvas: HTMLCanvasElement; margin: number }>();
+const BOARD_GRID_CACHE = new Map<string, HTMLCanvasElement>();
 
 export function getOrBuildBackgroundLayer(
   width: number,
@@ -2025,6 +2061,11 @@ export function getOrBuildBackgroundLayer(
   const key = `${width}x${height}_${bgId}_${urlTag}_${imgReady ? 'img' : 'grad'}`;
   const cached = BG_STAGE_CACHE.get(key);
   if (cached) return cached;
+
+  if (BG_STAGE_CACHE.size >= 6) {
+    const oldest = BG_STAGE_CACHE.keys().next().value;
+    if (oldest) BG_STAGE_CACHE.delete(oldest);
+  }
 
   const off = document.createElement('canvas');
   off.width = width;
@@ -2380,6 +2421,90 @@ export function drawSquareSurfaceTexture(
   ctx.restore();
 }
 
+function getOrBuildBoardFrameLayer(
+  boardSize: number,
+  effFramePad: number,
+  cornerR: number,
+  frameColor: string,
+  accentColor: string,
+  frameStyle: BoardFrameStyle,
+  scale: number
+): { canvas: HTMLCanvasElement; margin: number } | null {
+  if (typeof document === 'undefined') return null;
+  const key = `${boardSize}_${effFramePad}_${cornerR}_${frameColor}_${accentColor}_${frameStyle}_${scale.toFixed(3)}`;
+  const cached = BOARD_FRAME_CACHE.get(key);
+  if (cached) return cached;
+
+  if (BOARD_FRAME_CACHE.size >= 4) {
+    const oldest = BOARD_FRAME_CACHE.keys().next().value;
+    if (oldest) BOARD_FRAME_CACHE.delete(oldest);
+  }
+
+  const margin = Math.ceil(effFramePad + 22 * scale);
+  const off = document.createElement('canvas');
+  off.width = boardSize + margin * 2;
+  off.height = boardSize + margin * 2;
+  const octx = off.getContext('2d');
+  if (!octx) return null;
+
+  drawBoardFrameVisual(
+    octx,
+    margin,
+    margin,
+    boardSize,
+    effFramePad,
+    cornerR,
+    frameColor,
+    accentColor,
+    frameStyle,
+    scale
+  );
+
+  const entry = { canvas: off, margin };
+  BOARD_FRAME_CACHE.set(key, entry);
+  return entry;
+}
+
+function getOrBuildBoardGridLayer(
+  boardSize: number,
+  squareSize: number,
+  boardTheme: (typeof BOARD_THEMES)[keyof typeof BOARD_THEMES],
+  activeSqTexture: SquareTextureStyle,
+  scale: number
+): HTMLCanvasElement | null {
+  if (typeof document === 'undefined') return null;
+  const key = `${boardSize}_${boardTheme.id}_${activeSqTexture}_${scale.toFixed(3)}`;
+  const cached = BOARD_GRID_CACHE.get(key);
+  if (cached) return cached;
+
+  if (BOARD_GRID_CACHE.size >= 4) {
+    const oldest = BOARD_GRID_CACHE.keys().next().value;
+    if (oldest) BOARD_GRID_CACHE.delete(oldest);
+  }
+
+  const off = document.createElement('canvas');
+  off.width = boardSize;
+  off.height = boardSize;
+  const octx = off.getContext('2d', { alpha: false });
+  if (!octx) return null;
+
+  for (let r = 0; r < 8; r++) {
+    for (let c = 0; c < 8; c++) {
+      const isLight = (r + c) % 2 === 0;
+      octx.fillStyle = isLight ? boardTheme.lightSquare : boardTheme.darkSquare;
+      octx.fillRect(
+        c * squareSize,
+        r * squareSize,
+        squareSize + 0.6,
+        squareSize + 0.6
+      );
+    }
+  }
+  drawSquareSurfaceTexture(octx, 0, 0, boardSize, squareSize, activeSqTexture, scale);
+  BOARD_GRID_CACHE.set(key, off);
+  return off;
+}
+
 export function renderVideoFrame(
   ctx: CanvasRenderingContext2D,
   width: number,
@@ -2681,10 +2806,7 @@ export function renderVideoFrame(
   const activeFrameStyle: BoardFrameStyle = settings.boardFrameStyle ?? tpl.boardFrameStyle ?? 'classic';
   const effFramePad = activeFrameStyle === 'minimal_border' ? Math.round(5 * scale) : framePad;
 
-  drawBoardFrameVisual(
-    ctx,
-    renderBoardX,
-    renderBoardY,
+  const frameCached = getOrBuildBoardFrameLayer(
     boardSize,
     effFramePad,
     cornerR,
@@ -2693,6 +2815,26 @@ export function renderVideoFrame(
     activeFrameStyle,
     scale
   );
+  if (frameCached) {
+    ctx.drawImage(
+      frameCached.canvas,
+      renderBoardX - frameCached.margin,
+      renderBoardY - frameCached.margin
+    );
+  } else {
+    drawBoardFrameVisual(
+      ctx,
+      renderBoardX,
+      renderBoardY,
+      boardSize,
+      effFramePad,
+      cornerR,
+      boardTheme.frameColor,
+      tpl.accentColor,
+      activeFrameStyle,
+      scale
+    );
+  }
 
   // Compute Zoom Scale & Clamped Pan inside Chessboard Viewport
   let desiredZoom = activeAnn?.zoomScale ?? 1;
@@ -2753,22 +2895,31 @@ export function renderVideoFrame(
     ctx.translate(-bxMid, -byMid);
   }
 
-  for (let r = 0; r < 8; r++) {
-    for (let c = 0; c < 8; c++) {
-      const isLight = (r + c) % 2 === 0;
-      ctx.fillStyle = isLight ? boardTheme.lightSquare : boardTheme.darkSquare;
-      ctx.fillRect(
-        renderBoardX + c * squareSize,
-        renderBoardY + r * squareSize,
-        squareSize + 0.6,
-        squareSize + 0.6
-      );
-    }
-  }
-
-  // Subtle square surface texture (wood grain, marble vein, or crisp grid)
   const activeSqTexture: SquareTextureStyle = settings.squareTexture ?? tpl.squareTexture ?? 'flat';
-  drawSquareSurfaceTexture(ctx, renderBoardX, renderBoardY, boardSize, squareSize, activeSqTexture, scale);
+  const gridCached = getOrBuildBoardGridLayer(
+    boardSize,
+    squareSize,
+    boardTheme,
+    activeSqTexture,
+    scale
+  );
+  if (gridCached) {
+    ctx.drawImage(gridCached, renderBoardX, renderBoardY);
+  } else {
+    for (let r = 0; r < 8; r++) {
+      for (let c = 0; c < 8; c++) {
+        const isLight = (r + c) % 2 === 0;
+        ctx.fillStyle = isLight ? boardTheme.lightSquare : boardTheme.darkSquare;
+        ctx.fillRect(
+          renderBoardX + c * squareSize,
+          renderBoardY + r * squareSize,
+          squareSize + 0.6,
+          squareSize + 0.6
+        );
+      }
+    }
+    drawSquareSurfaceTexture(ctx, renderBoardX, renderBoardY, boardSize, squareSize, activeSqTexture, scale);
+  }
 
   // Last move highlight
   if (visibleMove && !inViralHook && !inIntro && !activeTransition) {
