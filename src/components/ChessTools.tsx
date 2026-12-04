@@ -168,9 +168,9 @@ export const ChessTools: React.FC<ChessToolsProps> = ({
           </div>
         </div>
 
-        <div className="grid grid-cols-1 lg:grid-cols-12 gap-6 items-start">
+        <div className="grid grid-cols-1 lg:grid-cols-12 gap-6 items-start min-w-0">
           {/* Interactive Board Grid */}
-          <div className="lg:col-span-5 max-w-[380px] w-full mx-auto" dir="ltr">
+          <div className="lg:col-span-5 min-w-0 max-w-[380px] w-full mx-auto" dir="ltr">
             <div className="grid grid-cols-8 grid-rows-8 aspect-square rounded-lg overflow-hidden border border-white/15">
               {Array.from({ length: 8 }, (_, r) =>
                 Array.from({ length: 8 }, (_, c) => {
@@ -202,7 +202,7 @@ export const ChessTools: React.FC<ChessToolsProps> = ({
           </div>
 
           {/* Piece Palette & FEN String */}
-          <div className="lg:col-span-7 space-y-4">
+          <div className="lg:col-span-7 min-w-0 space-y-4">
             <div className="grid grid-cols-6 sm:grid-cols-7 gap-2">
               {PALETTE.map((item, idx) => {
                 const active =

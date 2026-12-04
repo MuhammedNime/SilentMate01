@@ -141,8 +141,8 @@ export const GamesLibrary: React.FC<GamesLibraryProps> = ({
       </div>
 
       {games.length > 0 && (
-        <div className="flex flex-wrap items-center gap-3">
-          <div className="relative flex-1 min-w-[220px] max-w-md">
+        <div className="flex flex-wrap items-center gap-2.5 sm:gap-3 min-w-0">
+          <div className="relative flex-1 min-w-[160px] w-full sm:w-auto sm:max-w-md">
             <Search className="w-4 h-4 text-gray-400 absolute top-1/2 -translate-y-1/2 start-3.5" />
             <input
               type="text"
@@ -156,7 +156,7 @@ export const GamesLibrary: React.FC<GamesLibraryProps> = ({
           <select
             value={eraFilter}
             onChange={(e) => setEraFilter(e.target.value as 'all' | 'modern' | 'classic')}
-            className="rounded-lg bg-[#12151C] border border-white/12 px-3 py-2.5 text-xs text-gray-200 focus:border-[#D4A853] focus:outline-none"
+            className="flex-1 sm:flex-initial min-w-0 rounded-lg bg-[#12151C] border border-white/12 px-3 py-2.5 text-xs text-gray-200 focus:border-[#D4A853] focus:outline-none"
           >
             <option value="all">{lang === 'ar' ? 'كل الحقب' : 'All Eras'}</option>
             <option value="modern">{lang === 'ar' ? 'حديثة (2015+)' : 'Modern (2015+)'}</option>
@@ -166,7 +166,7 @@ export const GamesLibrary: React.FC<GamesLibraryProps> = ({
           <select
             value={minElo}
             onChange={(e) => setMinElo(Number(e.target.value))}
-            className="rounded-lg bg-[#12151C] border border-white/12 px-3 py-2.5 text-xs text-gray-200 focus:border-[#D4A853] focus:outline-none"
+            className="flex-1 sm:flex-initial min-w-0 rounded-lg bg-[#12151C] border border-white/12 px-3 py-2.5 text-xs text-gray-200 focus:border-[#D4A853] focus:outline-none"
           >
             <option value={0}>{lang === 'ar' ? 'كل التصنيفات' : 'All ELOs'}</option>
             <option value={2200}>2200+ ELO</option>

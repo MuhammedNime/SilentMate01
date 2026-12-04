@@ -971,27 +971,27 @@ export const PlayBotsArena: React.FC<PlayBotsArenaProps> = ({
   };
 
   return (
-    <div className="space-y-6 pb-10">
+    <div className="space-y-6 pb-10 min-w-0">
       {/* Header & Mode Switch */}
       <div className="flex flex-col lg:flex-row lg:items-center justify-between gap-4">
-        <div>
-          <h1 className="text-2xl font-bold text-white flex items-center gap-2.5">
-            <Swords className="w-6 h-6 text-[#D4A853]" />
-            <span>{t.bots.title}</span>
+        <div className="min-w-0">
+          <h1 className="text-xl sm:text-2xl font-bold text-white flex items-center gap-2.5">
+            <Swords className="w-5 h-5 sm:w-6 sm:h-6 text-[#D4A853] shrink-0" />
+            <span className="truncate">{t.bots.title}</span>
           </h1>
           <p className="text-xs sm:text-sm text-gray-400 mt-1">{t.bots.subtitle}</p>
         </div>
 
         <div className="flex flex-wrap items-center gap-2">
           {/* Segmented Mode Control */}
-          <div className="flex items-center gap-1 p-1 rounded-lg bg-[#12151C] border border-white/10">
+          <div className="flex flex-wrap items-center gap-1 p-1 rounded-lg bg-[#12151C] border border-white/10 max-w-full">
             <button
               type="button"
               onClick={() => {
                 setArenaMode('human_vs_bot');
                 startFreshMatch({ mode: 'human_vs_bot' });
               }}
-              className={`px-3.5 py-2 rounded-md text-xs font-semibold transition-colors whitespace-nowrap shrink-0 cursor-pointer ${
+              className={`px-2.5 sm:px-3.5 py-2 rounded-md text-xs font-semibold transition-colors whitespace-nowrap shrink-0 cursor-pointer ${
                 arenaMode === 'human_vs_bot'
                   ? 'bg-[#D4A853] text-[#0B0D11]'
                   : 'text-gray-300 hover:text-white'
@@ -1005,7 +1005,7 @@ export const PlayBotsArena: React.FC<PlayBotsArenaProps> = ({
                 setArenaMode('bot_vs_bot');
                 startFreshMatch({ mode: 'bot_vs_bot', autoStartBvb: false });
               }}
-              className={`px-3.5 py-2 rounded-md text-xs font-semibold transition-colors whitespace-nowrap shrink-0 cursor-pointer ${
+              className={`px-2.5 sm:px-3.5 py-2 rounded-md text-xs font-semibold transition-colors whitespace-nowrap shrink-0 cursor-pointer ${
                 arenaMode === 'bot_vs_bot'
                   ? 'bg-[#D4A853] text-[#0B0D11]'
                   : 'text-gray-300 hover:text-white'
@@ -1021,7 +1021,7 @@ export const PlayBotsArena: React.FC<PlayBotsArenaProps> = ({
               setCustomFenInput(startFen);
               setDesignerOpen(true);
             }}
-            className="inline-flex items-center gap-2 px-3.5 py-2.5 rounded-lg bg-[#171B24] hover:bg-[#1E2430] border border-white/12 text-xs font-semibold text-white whitespace-nowrap shrink-0 cursor-pointer"
+            className="inline-flex items-center gap-2 px-3 sm:px-3.5 py-2.5 rounded-lg bg-[#171B24] hover:bg-[#1E2430] border border-white/12 text-xs font-semibold text-white whitespace-nowrap shrink-0 cursor-pointer"
           >
             <SlidersHorizontal className="w-4 h-4 text-[#D4A853]" />
             <span>{t.bots.positionDesignerBtn}</span>
@@ -1030,12 +1030,12 @@ export const PlayBotsArena: React.FC<PlayBotsArenaProps> = ({
       </div>
 
       {/* Main Arena Split */}
-      <div className="grid grid-cols-1 lg:grid-cols-12 gap-6 items-start">
+      <div className="grid grid-cols-1 lg:grid-cols-12 gap-6 items-start min-w-0">
         {/* Left: Board + Clocks + Controls */}
-        <div className="lg:col-span-7 space-y-3">
+        <div className="lg:col-span-7 min-w-0 space-y-3">
           {/* Active Setup Info Line */}
           <div className="flex flex-wrap items-center justify-between gap-2 text-xs text-gray-400 px-1">
-            <div className="flex items-center gap-2">
+            <div className="flex flex-wrap items-center gap-x-2 gap-y-1 min-w-0">
               <span className="font-semibold text-gray-200">
                 {lang === 'ar' ? startLabelAr : startLabelEn}
               </span>
@@ -1320,7 +1320,7 @@ export const PlayBotsArena: React.FC<PlayBotsArenaProps> = ({
         </div>
 
         {/* Right: Match Options, Bot Roster & Move List */}
-        <div className="lg:col-span-5 space-y-4">
+        <div className="lg:col-span-5 min-w-0 space-y-4">
           {/* Quick Match Options Card */}
           <div className="rounded-2xl border border-white/10 bg-[#12151C] p-4 space-y-4">
             {arenaMode === 'human_vs_bot' ? (
@@ -1717,9 +1717,9 @@ export const PlayBotsArena: React.FC<PlayBotsArenaProps> = ({
                 </div>
               </div>
             ) : (
-              <div className="grid grid-cols-1 lg:grid-cols-12 gap-5 items-start">
+              <div className="grid grid-cols-1 lg:grid-cols-12 gap-5 items-start min-w-0">
                 {/* Interactive Paint Board */}
-                <div className="lg:col-span-5 max-w-[340px] w-full mx-auto" dir="ltr">
+                <div className="lg:col-span-5 min-w-0 max-w-[340px] w-full mx-auto" dir="ltr">
                   <div className="grid grid-cols-8 grid-rows-8 aspect-square rounded-lg overflow-hidden border border-white/15">
                     {Array.from({ length: 8 }, (_, r) =>
                       Array.from({ length: 8 }, (_, c) => {
@@ -1753,7 +1753,7 @@ export const PlayBotsArena: React.FC<PlayBotsArenaProps> = ({
                 </div>
 
                 {/* Palette + FEN + SAN Moves */}
-                <div className="lg:col-span-7 space-y-4">
+                <div className="lg:col-span-7 min-w-0 space-y-4">
                   <div className="flex flex-wrap gap-2">
                     <button
                       type="button"

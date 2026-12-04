@@ -85,11 +85,11 @@ export const GameSummaryReport: React.FC<GameSummaryReportProps> = ({
       </div>
 
       {/* Detailed White vs Black Classification Matrix */}
-      <div className="rounded-xl bg-[#0B0D11] border border-white/8 overflow-hidden">
+      <div className="rounded-xl bg-[#0B0D11] border border-white/8 overflow-hidden min-w-0">
         <div className="grid grid-cols-12 px-3 py-2 border-b border-white/8 text-[11px] font-semibold text-gray-400">
-          <span className="col-span-6">{lang === 'ar' ? 'التصنيف' : 'Classification'}</span>
-          <span className="col-span-3 text-center truncate">{whiteName}</span>
-          <span className="col-span-3 text-center truncate">{blackName}</span>
+          <span className="col-span-6 min-w-0 truncate">{lang === 'ar' ? 'التصنيف' : 'Classification'}</span>
+          <span className="col-span-3 min-w-0 text-center truncate">{whiteName}</span>
+          <span className="col-span-3 min-w-0 text-center truncate">{blackName}</span>
         </div>
         <div className="divide-y divide-white/5">
           {REPORT_ROWS.map((key) => {
@@ -101,9 +101,9 @@ export const GameSummaryReport: React.FC<GameSummaryReportProps> = ({
                 key={key}
                 className="grid grid-cols-12 items-center px-3 py-1.5 text-xs"
               >
-                <div className="col-span-6 flex items-center gap-2">
+                <div className="col-span-6 min-w-0 flex items-center gap-2">
                   <span
-                    className="w-6 text-center font-mono font-bold"
+                    className="w-6 text-center font-mono font-bold shrink-0"
                     style={{ color: meta.color }}
                   >
                     {meta.symbol}
@@ -112,10 +112,10 @@ export const GameSummaryReport: React.FC<GameSummaryReportProps> = ({
                     {lang === 'ar' ? meta.labelAr : meta.labelEn}
                   </span>
                 </div>
-                <span className="col-span-3 text-center font-mono tabular-nums text-gray-100">
+                <span className="col-span-3 min-w-0 text-center font-mono tabular-nums text-gray-100">
                   {wCount}
                 </span>
-                <span className="col-span-3 text-center font-mono tabular-nums text-gray-100">
+                <span className="col-span-3 min-w-0 text-center font-mono tabular-nums text-gray-100">
                   {bCount}
                 </span>
               </div>

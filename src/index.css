@@ -15,6 +15,14 @@
     --text-muted: #6B7280;
   }
 
+  html,
+  body {
+    width: 100%;
+    max-width: 100%;
+    overflow-x: clip;
+    overscroll-behavior-x: none;
+  }
+
   html {
     font-family: 'Plus Jakarta Sans', 'IBM Plex Sans Arabic', system-ui, -apple-system, sans-serif;
     background-color: var(--bg-canvas);
@@ -22,6 +30,13 @@
     color-scheme: dark;
     -webkit-tap-highlight-color: transparent;
     overscroll-behavior-y: contain;
+  }
+
+  select,
+  input,
+  textarea {
+    max-width: 100%;
+    min-width: 0;
   }
 
   button, a, [role="button"] {

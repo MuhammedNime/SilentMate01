@@ -66,8 +66,8 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
   };
 
   return (
-    <div className="max-w-3xl space-y-6 pb-10">
-      <div className="flex items-center justify-between">
+    <div className="w-full max-w-3xl min-w-0 space-y-6 pb-10">
+      <div className="flex flex-wrap items-center justify-between gap-2">
         <h1 className="text-2xl font-bold text-white">{t.settings.title}</h1>
         {savedToast && (
           <span className="inline-flex items-center gap-1.5 text-xs font-medium text-emerald-400">
@@ -582,8 +582,8 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
       </section>
 
       {/* Android & Mobile Experience */}
-      <section className="rounded-2xl border border-white/10 bg-[#12151C] p-5 flex items-center justify-between gap-4">
-        <div className="flex items-start gap-3">
+      <section className="rounded-2xl border border-white/10 bg-[#12151C] p-4 sm:p-5 flex items-center justify-between gap-3 sm:gap-4 min-w-0">
+        <div className="flex items-start gap-3 min-w-0">
           <div className="p-2.5 rounded-xl bg-[#D4A853]/15 text-[#D4A853] shrink-0">
             <Smartphone className="w-5 h-5" />
           </div>

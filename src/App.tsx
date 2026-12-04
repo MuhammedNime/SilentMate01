@@ -810,7 +810,7 @@ export default function App() {
 
   return (
     <AppErrorBoundary>
-    <div className="min-h-screen bg-[#0B0D11] text-[#F3F4F6] flex flex-col relative">
+    <div className="min-h-screen w-full max-w-full overflow-x-clip bg-[#0B0D11] text-[#F3F4F6] flex flex-col relative">
       {/* Subtle Ambient App Stage Wallpaper */}
       <div className="fixed inset-0 pointer-events-none z-0 overflow-hidden" aria-hidden="true">
         <img
@@ -821,29 +821,29 @@ export default function App() {
         <div className="absolute inset-0 bg-gradient-to-b from-[#0B0D11]/70 via-[#0B0D11]/80 to-[#0B0D11]" />
       </div>
 
-      {/* Top Bar Contract: 3 clean zones separated by gap-8 */}
-      <header className="sticky top-0 z-30 min-h-16 pt-[env(safe-area-inset-top)] px-4 sm:px-6 border-b border-white/8 bg-[#0B0D11]/95 backdrop-blur-md flex items-center justify-between gap-8">
+      {/* Top Bar Contract: 3 clean zones with mobile-safe spacing */}
+      <header className="sticky top-0 z-30 w-full min-h-16 pt-[env(safe-area-inset-top)] px-3 sm:px-6 border-b border-white/8 bg-[#0B0D11]/95 backdrop-blur-md flex items-center justify-between gap-2 sm:gap-4 lg:gap-8">
         {/* Zone 1: Brand Wordmark */}
-        <div className="flex items-center gap-3 shrink-0">
+        <div className="flex items-center gap-1.5 sm:gap-3 min-w-0 shrink">
           <button
             type="button"
             onClick={() => setMobileMenuOpen((v) => !v)}
             aria-label="Toggle Menu"
-            className="lg:hidden p-2 rounded-lg text-gray-300 hover:bg-white/8 cursor-pointer"
+            className="lg:hidden p-1.5 sm:p-2 rounded-lg text-gray-300 hover:bg-white/8 cursor-pointer shrink-0"
           >
             {mobileMenuOpen ? <X className="w-5 h-5" /> : <Menu className="w-5 h-5" />}
           </button>
           <button
             type="button"
             onClick={() => navigateTo('dashboard')}
-            className="text-xl font-extrabold tracking-tight text-white whitespace-nowrap shrink-0 cursor-pointer flex items-center gap-2.5"
+            className="text-base sm:text-xl font-extrabold tracking-tight text-white whitespace-nowrap min-w-0 cursor-pointer flex items-center gap-2 sm:gap-2.5"
           >
             <img
               src="/src/assets/images/silentmate_logo_1796292746838.jpg"
               alt="SilentMate"
-              className="w-8 h-8 rounded-lg object-cover border border-[#D4A853]/45 shrink-0"
+              className="w-7 h-7 sm:w-8 sm:h-8 rounded-lg object-cover border border-[#D4A853]/45 shrink-0"
             />
-            <span>SilentMate</span>
+            <span className="truncate">SilentMate</span>
           </button>
         </div>
 
@@ -874,7 +874,7 @@ export default function App() {
         </nav>
 
         {/* Zone 3: Radar Alert Bell & Primary CTA */}
-        <div className="flex items-center gap-2.5 shrink-0 relative">
+        <div className="flex items-center gap-1.5 sm:gap-2.5 shrink-0 relative">
           {(() => {
             const unreadCount = radarAlerts.filter((a) => !a.seen).length;
             return (
@@ -894,7 +894,7 @@ export default function App() {
                 </button>
 
                 {radarBellOpen && (
-                  <div className="fixed sm:absolute top-16 sm:top-full mt-2 end-4 sm:end-0 w-[calc(100vw-2rem)] sm:w-96 max-h-[75vh] flex flex-col rounded-2xl border border-[#D4A853]/35 bg-[#12151C] shadow-2xl z-50 overflow-hidden">
+                  <div className="fixed sm:absolute top-[calc(4rem+env(safe-area-inset-top))] sm:top-full mt-2 end-3 sm:end-0 w-[calc(100vw-1.5rem)] max-w-sm sm:w-96 max-h-[75vh] flex flex-col rounded-2xl border border-[#D4A853]/35 bg-[#12151C] shadow-2xl z-50 overflow-hidden">
                     <div className="px-4 py-3 border-b border-white/10 flex items-center justify-between gap-2">
                       <span className="text-xs font-bold text-white flex items-center gap-1.5">
                         <Flame className="w-3.5 h-3.5 text-orange-400" />
@@ -945,7 +945,7 @@ export default function App() {
                               <span className="text-orange-300 font-bold">
                                 🔥 {al.dramaScore}/100 · {al.game.result}
                               </span>
-                              <span className="text-gray-400">{al.reason}</span>
+                              <span className="text-gray-400 truncate">{al.reason}</span>
                             </div>
                             <p className="text-xs font-bold text-white leading-snug">
                               {al.game.white} vs {al.game.black}
@@ -988,14 +988,14 @@ export default function App() {
           <button
             type="button"
             onClick={() => navigateTo('studio')}
-            className="px-4 py-2 rounded-lg bg-[#D4A853] hover:bg-[#E2BA6A] text-[#0B0D11] text-xs font-bold whitespace-nowrap shrink-0 transition-colors cursor-pointer"
+            className="px-2.5 sm:px-4 py-1.5 sm:py-2 rounded-lg bg-[#D4A853] hover:bg-[#E2BA6A] text-[#0B0D11] text-[11px] sm:text-xs font-bold whitespace-nowrap shrink-0 transition-colors cursor-pointer"
           >
             {t.actions.createVideo}
           </button>
         </div>
       </header>
 
-      <div className="flex-1 flex relative">
+      <div className="flex-1 flex w-full min-w-0 relative">
         {/* Desktop Studio Sidebar */}
         <aside className="hidden lg:flex flex-col justify-between w-60 shrink-0 border-e border-white/8 bg-[#0E1117] p-4">
           <div className="space-y-1">
@@ -1043,7 +1043,7 @@ export default function App() {
         {/* Mobile Drawer Navigation */}
         {mobileMenuOpen && (
           <div className="fixed inset-0 top-[calc(4rem+env(safe-area-inset-top))] z-40 lg:hidden bg-black/70 backdrop-blur-xs">
-            <div className="w-72 h-full bg-[#0E1117] border-e border-white/10 p-4 flex flex-col justify-between">
+            <div className="w-72 max-w-[85vw] h-full overflow-y-auto bg-[#0E1117] border-e border-white/10 p-4 flex flex-col justify-between gap-4">
               <div className="space-y-1">
                 {navItems.map((item) => (
                   <button
@@ -1061,7 +1061,7 @@ export default function App() {
                   </button>
                 ))}
               </div>
-              <div className="space-y-2">
+              <div className="space-y-2 pb-[env(safe-area-inset-bottom)]">
                 <PWAInstallButton lang={lang} variant="drawer" />
                 <button
                   type="button"
@@ -1083,7 +1083,7 @@ export default function App() {
         )}
 
         {/* Main Workspace Content */}
-        <main className="flex-1 min-w-0 p-4 pb-24 sm:p-6 sm:pb-24 md:pb-8 lg:p-8 max-w-[1440px] mx-auto w-full">
+        <main className="flex-1 min-w-0 overflow-x-clip p-3 pb-24 sm:p-6 sm:pb-24 md:pb-8 lg:p-8 max-w-[1440px] mx-auto w-full">
           {nav === 'dashboard' && (
             <HomeDashboard
               t={t}
@@ -1350,7 +1350,7 @@ export default function App() {
 
       {/* Floating Breaking Match-End Banner */}
       {activeBannerAlert && (
-        <div className="fixed bottom-20 md:bottom-6 end-4 z-50 w-[calc(100vw-2rem)] sm:w-96 rounded-2xl border border-[#D4A853]/60 bg-[#12151C]/95 backdrop-blur-md p-4 shadow-2xl space-y-2.5">
+        <div className="fixed bottom-20 md:bottom-6 end-3 sm:end-4 z-50 w-[calc(100vw-1.5rem)] max-w-sm sm:w-96 rounded-2xl border border-[#D4A853]/60 bg-[#12151C]/95 backdrop-blur-md p-4 shadow-2xl space-y-2.5">
           <div className="flex items-start justify-between gap-2">
             <div className="space-y-0.5">
               <span className="inline-flex items-center gap-1 text-[10px] font-bold text-orange-300 uppercase">

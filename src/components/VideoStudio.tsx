@@ -2089,20 +2089,20 @@ export const VideoStudio: React.FC<VideoStudioProps> = ({
     renderProgress.stage === 'saving';
 
   return (
-    <div className="grid grid-cols-1 xl:grid-cols-12 gap-6 pb-10">
+    <div className="grid grid-cols-1 xl:grid-cols-12 gap-5 sm:gap-6 pb-10 min-w-0">
       {/* Left/Main Preview & Render Stage */}
-      <div className="xl:col-span-7 space-y-4">
-        <div className="rounded-2xl border border-white/10 bg-[#12151C] p-4 sm:p-5 space-y-4">
-          <div className="flex flex-wrap items-center justify-between gap-3">
-            <div>
-              <h1 className="text-lg font-bold text-white">{t.studio.title}</h1>
-              <p className="text-xs text-gray-400 font-mono tabular-nums mt-0.5">
+      <div className="xl:col-span-7 min-w-0 space-y-4">
+        <div className="rounded-2xl border border-white/10 bg-[#12151C] p-3.5 sm:p-5 space-y-4 min-w-0">
+          <div className="flex flex-wrap items-center justify-between gap-2.5 sm:gap-3">
+            <div className="min-w-0">
+              <h1 className="text-base sm:text-lg font-bold text-white truncate">{t.studio.title}</h1>
+              <p className="text-[11px] sm:text-xs text-gray-400 font-mono tabular-nums mt-0.5 break-words">
                 {settings.aspectRatio} · {settings.resolution} · {settings.fps} fps · {t.studio.estimatedDuration}:{' '}
                 {timeline.totalDuration.toFixed(1)}s
               </p>
             </div>
 
-            <div className="flex flex-wrap items-center gap-2">
+            <div className="flex flex-wrap items-center gap-1.5 sm:gap-2">
               <button
                 type="button"
                 onClick={() => downloadAnnotatedPgn(game, { lang, annotations: settings.moveAnnotations }).catch(() => {})}
@@ -2124,7 +2124,7 @@ export const VideoStudio: React.FC<VideoStudioProps> = ({
               <button
                 type="button"
                 onClick={() => onSettingsChange({ ...settings, boardFlipped: !settings.boardFlipped })}
-                className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-white/6 hover:bg-white/12 text-xs font-medium text-gray-200 transition-colors cursor-pointer"
+                className="inline-flex items-center gap-1.5 px-2.5 sm:px-3 py-1.5 rounded-lg bg-white/6 hover:bg-white/12 text-xs font-medium text-gray-200 transition-colors cursor-pointer"
               >
                 <FlipVertical2 className="w-3.5 h-3.5" />
                 <span>{t.actions.flipBoard}</span>
@@ -2133,19 +2133,19 @@ export const VideoStudio: React.FC<VideoStudioProps> = ({
           </div>
 
           {/* Live Video Canvas Viewport */}
-          <div className="w-full rounded-xl bg-[#080A0E] border border-white/8 p-3 flex items-center justify-center min-h-[320px] max-h-[540px]">
+          <div className="w-full overflow-hidden rounded-xl bg-[#080A0E] border border-white/8 p-2 sm:p-3 flex items-center justify-center min-h-[240px] sm:min-h-[320px] max-h-[540px]">
             <canvas
               ref={canvasRef}
               width={previewDims.width}
               height={previewDims.height}
-              className="max-w-full max-h-[490px] w-auto h-auto rounded-lg shadow-2xl"
+              className="max-w-full max-h-[420px] sm:max-h-[490px] w-auto h-auto rounded-lg shadow-2xl"
             />
           </div>
 
           {/* Playback Controls */}
-          <div className="space-y-3">
-            <div className="flex items-center gap-3">
-              <span className="text-xs font-mono tabular-nums text-gray-400 w-12">
+          <div className="space-y-3 min-w-0">
+            <div className="flex items-center gap-2 sm:gap-3 min-w-0">
+              <span className="text-xs font-mono tabular-nums text-gray-400 w-10 sm:w-12 shrink-0">
                 {currentTime.toFixed(1)}s
               </span>
               <input
@@ -2159,14 +2159,14 @@ export const VideoStudio: React.FC<VideoStudioProps> = ({
                   setCurrentTime(Number(e.target.value));
                 }}
                 aria-label="Video Timeline Scrubber"
-                className="flex-1 accent-[#D4A853] cursor-pointer"
+                className="flex-1 min-w-0 w-full accent-[#D4A853] cursor-pointer"
               />
-              <span className="text-xs font-mono tabular-nums text-gray-400 w-12 text-end">
+              <span className="text-xs font-mono tabular-nums text-gray-400 w-10 sm:w-12 text-end shrink-0">
                 {timeline.totalDuration.toFixed(1)}s
               </span>
             </div>
 
-            <div className="flex flex-wrap items-center justify-between gap-3">
+            <div className="flex flex-wrap items-center justify-between gap-2.5 sm:gap-3">
               <div className="flex items-center gap-1.5">
                 <button
                   type="button"
@@ -2319,7 +2319,7 @@ export const VideoStudio: React.FC<VideoStudioProps> = ({
                 </div>
               </div>
 
-              <div className="flex items-center gap-3">
+              <div className="flex items-center gap-2 sm:gap-3 min-w-0">
                 <span className="text-[11px] text-gray-400 whitespace-nowrap shrink-0">
                   {lang === 'ar' ? 'أسرع' : 'Faster'}
                 </span>
@@ -2333,7 +2333,7 @@ export const VideoStudio: React.FC<VideoStudioProps> = ({
                     onSettingsChange({ ...settings, moveDurationSec: Number(e.target.value) })
                   }
                   aria-label={t.studio.moveDuration}
-                  className="flex-1 accent-[#D4A853] cursor-pointer"
+                  className="flex-1 min-w-0 w-full accent-[#D4A853] cursor-pointer"
                 />
                 <span className="text-[11px] text-gray-400 whitespace-nowrap shrink-0">
                   {lang === 'ar' ? 'أبطأ' : 'Slower'}
@@ -2546,8 +2546,8 @@ export const VideoStudio: React.FC<VideoStudioProps> = ({
       </div>
 
       {/* Right Studio Customization Inspector */}
-      <div className="xl:col-span-5">
-        <div className="rounded-2xl border border-white/10 bg-[#12151C] overflow-hidden">
+      <div className="xl:col-span-5 min-w-0">
+        <div className="rounded-2xl border border-white/10 bg-[#12151C] overflow-hidden min-w-0">
           {/* Segmented Studio Tabs */}
           <div className="grid grid-cols-5 border-b border-white/8 bg-[#0E1117]">
             {(
@@ -2563,7 +2563,7 @@ export const VideoStudio: React.FC<VideoStudioProps> = ({
                 key={id}
                 type="button"
                 onClick={() => setActiveTab(id)}
-                className={`py-3 px-1.5 text-[11px] sm:text-xs font-semibold transition-colors whitespace-nowrap truncate cursor-pointer border-b-2 ${
+                className={`min-w-0 py-3 px-1 text-[10px] sm:text-xs font-semibold transition-colors whitespace-nowrap truncate cursor-pointer border-b-2 ${
                   activeTab === id
                     ? 'border-[#D4A853] text-[#D4A853] bg-[#141821]'
                     : 'border-transparent text-gray-400 hover:text-gray-200'
@@ -2574,7 +2574,7 @@ export const VideoStudio: React.FC<VideoStudioProps> = ({
             ))}
           </div>
 
-          <div className="p-5 max-h-[680px] overflow-y-auto space-y-5">
+          <div className="p-3.5 sm:p-5 max-h-[680px] overflow-y-auto overflow-x-hidden space-y-5 min-w-0">
             {/* TAB 1: TEMPLATES */}
             {activeTab === 'template' && (
               <div className="space-y-3">
@@ -2948,9 +2948,9 @@ export const VideoStudio: React.FC<VideoStudioProps> = ({
                   />
                 </div>
 
-                <div className="grid grid-cols-3 gap-2">
-                  <div className="col-span-2">
-                    <label className="block text-xs font-medium text-gray-300 mb-1">{t.studio.whitePlayer}</label>
+                <div className="grid grid-cols-3 gap-2 min-w-0">
+                  <div className="col-span-2 min-w-0">
+                    <label className="block text-xs font-medium text-gray-300 mb-1 truncate">{t.studio.whitePlayer}</label>
                     <input
                       type="text"
                       value={settings.whiteName}
@@ -2968,8 +2968,8 @@ export const VideoStudio: React.FC<VideoStudioProps> = ({
                       className="w-full rounded-lg bg-[#0B0D11] border border-white/12 px-3 py-2 text-xs text-white focus:border-[#D4A853] focus:outline-none"
                     />
                   </div>
-                  <div>
-                    <label className="block text-xs font-medium text-gray-300 mb-1">{t.studio.rating}</label>
+                  <div className="min-w-0">
+                    <label className="block text-xs font-medium text-gray-300 mb-1 truncate">{t.studio.rating}</label>
                     <input
                       type="text"
                       value={settings.whiteRating}
@@ -2979,9 +2979,9 @@ export const VideoStudio: React.FC<VideoStudioProps> = ({
                   </div>
                 </div>
 
-                <div className="grid grid-cols-3 gap-2">
-                  <div className="col-span-2">
-                    <label className="block text-xs font-medium text-gray-300 mb-1">{t.studio.blackPlayer}</label>
+                <div className="grid grid-cols-3 gap-2 min-w-0">
+                  <div className="col-span-2 min-w-0">
+                    <label className="block text-xs font-medium text-gray-300 mb-1 truncate">{t.studio.blackPlayer}</label>
                     <input
                       type="text"
                       value={settings.blackName}
@@ -2999,8 +2999,8 @@ export const VideoStudio: React.FC<VideoStudioProps> = ({
                       className="w-full rounded-lg bg-[#0B0D11] border border-white/12 px-3 py-2 text-xs text-white focus:border-[#D4A853] focus:outline-none"
                     />
                   </div>
-                  <div>
-                    <label className="block text-xs font-medium text-gray-300 mb-1">{t.studio.rating}</label>
+                  <div className="min-w-0">
+                    <label className="block text-xs font-medium text-gray-300 mb-1 truncate">{t.studio.rating}</label>
                     <input
                       type="text"
                       value={settings.blackRating}

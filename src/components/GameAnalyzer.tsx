@@ -784,24 +784,24 @@ export const GameAnalyzer: React.FC<GameAnalyzerProps> = ({
     hoveredGraphPly && hoveredGraphPly > 0 ? game.moves[hoveredGraphPly - 1] : undefined;
 
   return (
-    <div className="space-y-6 pb-10">
-      <div className="grid grid-cols-1 xl:grid-cols-12 gap-6">
+    <div className="space-y-6 pb-10 min-w-0">
+      <div className="grid grid-cols-1 xl:grid-cols-12 gap-5 sm:gap-6 min-w-0">
         {/* Left: Eval Bar, Chessboard, Variation Bar & Arrow Controls */}
-        <div className="xl:col-span-6 space-y-4">
-          <div className="rounded-2xl border border-white/10 bg-[#12151C] p-4 sm:p-5 space-y-4">
+        <div className="xl:col-span-6 min-w-0 space-y-4">
+          <div className="rounded-2xl border border-white/10 bg-[#12151C] p-3.5 sm:p-5 space-y-4 min-w-0">
             <div className="flex flex-wrap items-center justify-between gap-2">
-              <div>
-                <h1 className="text-lg font-bold text-white">{game.title}</h1>
+              <div className="min-w-0">
+                <h1 className="text-base sm:text-lg font-bold text-white break-words">{game.title}</h1>
                 <p className="text-xs text-gray-400">
                   {game.eco} · {game.openingName}
                 </p>
               </div>
-              <div className="flex items-center gap-2">
+              <div className="flex flex-wrap items-center gap-2 w-full sm:w-auto">
                 <select
                   value={boardTheme}
                   onChange={(e) => setBoardTheme(e.target.value as BoardThemeId)}
                   aria-label={t.studio.boardTheme}
-                  className="rounded-lg bg-[#0B0D11] border border-white/12 px-2.5 py-1.5 text-xs text-gray-200"
+                  className="flex-1 sm:flex-initial min-w-0 rounded-lg bg-[#0B0D11] border border-white/12 px-2.5 py-1.5 text-xs text-gray-200"
                 >
                   {Object.values(BOARD_THEMES).map((bt) => (
                     <option key={bt.id} value={bt.id}>
@@ -813,7 +813,7 @@ export const GameAnalyzer: React.FC<GameAnalyzerProps> = ({
                   value={pieceTheme}
                   onChange={(e) => setPieceTheme(e.target.value as PieceThemeId)}
                   aria-label={t.studio.pieceDesign}
-                  className="rounded-lg bg-[#0B0D11] border border-white/12 px-2.5 py-1.5 text-xs text-gray-200"
+                  className="flex-1 sm:flex-initial min-w-0 rounded-lg bg-[#0B0D11] border border-white/12 px-2.5 py-1.5 text-xs text-gray-200"
                 >
                   {Object.values(PIECE_THEMES).map((pt) => (
                     <option key={pt.id} value={pt.id}>
@@ -924,7 +924,7 @@ export const GameAnalyzer: React.FC<GameAnalyzerProps> = ({
                 </span>
               </div>
 
-              <div className="flex-1 max-w-[560px] mx-auto">
+              <div className="flex-1 min-w-0 max-w-[560px] mx-auto">
                 <InteractiveChessboard
                   fen={displayFen}
                   boardTheme={boardTheme}
@@ -1129,7 +1129,7 @@ export const GameAnalyzer: React.FC<GameAnalyzerProps> = ({
         </div>
 
         {/* Right: Actions, Live Engine, Move Analysis Card, Eval Graph & Move Notation */}
-        <div className="xl:col-span-6 space-y-4">
+        <div className="xl:col-span-6 min-w-0 space-y-4">
           {/* Action Bar */}
           <div className="flex flex-wrap items-center gap-2.5">
             <button
@@ -1323,7 +1323,7 @@ export const GameAnalyzer: React.FC<GameAnalyzerProps> = ({
 
             {/* Quick Summary Strip */}
             {hasAnalyzedMoves && (
-              <div className="grid grid-cols-4 gap-2 pt-2 border-t border-white/8 text-center">
+              <div className="grid grid-cols-2 sm:grid-cols-4 gap-2 pt-2 border-t border-white/8 text-center">
                 <div className="p-2 rounded-lg bg-[#0B0D11]">
                   <p className="text-[11px] text-gray-400">
                     {lang === 'ar' ? 'عبقرية / رائعة' : 'Brilliant / Great'}
@@ -1504,7 +1504,7 @@ export const GameAnalyzer: React.FC<GameAnalyzerProps> = ({
               </span>
             </div>
 
-            <div className="max-h-[260px] overflow-y-auto space-y-1 pr-1" dir="ltr">
+            <div className="max-h-[260px] overflow-y-auto overflow-x-hidden space-y-1 pr-1" dir="ltr">
               {movePairs.length === 0 ? (
                 <p className="text-xs text-gray-500 py-4 text-center">
                   Drag or tap a piece on the board to start recording moves.

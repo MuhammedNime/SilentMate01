@@ -67,18 +67,18 @@ export const TemplatesGallery: React.FC<TemplatesGalleryProps> = ({
   );
 
   return (
-    <div className="space-y-6 pb-10">
+    <div className="space-y-6 pb-10 min-w-0">
       <div className="flex flex-wrap items-center justify-between gap-4">
-        <div>
-          <h1 className="text-2xl font-bold text-white">{t.nav.templates}</h1>
-          <p className="text-sm text-gray-400 mt-1">
+        <div className="min-w-0">
+          <h1 className="text-xl sm:text-2xl font-bold text-white">{t.nav.templates}</h1>
+          <p className="text-xs sm:text-sm text-gray-400 mt-1">
             {lang === 'ar'
               ? `${VIDEO_TEMPLATES.length} قالباً إنتاجياً متنوعاً مهيأة لقبول قنوات يوتيوب والشورتس وريلز وتيك توك.`
               : `${VIDEO_TEMPLATES.length} distinct video templates engineered for widescreen YouTube broadcasts, Shorts, Reels, and TikTok.`}
           </p>
         </div>
 
-        <div className="flex items-center gap-1 p-1 rounded-lg bg-[#12151C] border border-white/10">
+        <div className="flex flex-wrap items-center gap-1 p-1 rounded-lg bg-[#12151C] border border-white/10 max-w-full">
           {(['all', '16:9', '9:16', '1:1'] as const).map((ratio) => (
             <button
               key={ratio}
