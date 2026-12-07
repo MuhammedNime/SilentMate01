@@ -1,6 +1,6 @@
 import { CHESS_PLAYERS_DB } from '../data/chessPlayersDb';
 import { CURATED_GAMES } from '../data/masterGames';
-import { isNativeAndroid } from './androidNativeService';
+import { canReachBackendApi, resolveApiUrl } from './androidNativeService';
 import { parsePgnOrFen, splitMultiplePgns } from './chessService';
 import { attachDramaToDiscoveredGame } from './matchDramaService';
 import type {
@@ -133,19 +133,173 @@ export const QUICK_SMART_REQUESTS: QuickRequestChip[] = [
   },
 ];
 
-function resolveApiBase(): string {
-  const configured = import.meta.env.VITE_API_BASE_URL;
-  return typeof configured === 'string' ? configured.trim().replace(/\/+$/, '') : '';
+const canUseBackendApi = canReachBackendApi;
+const apiEndpoint = resolveApiUrl;
+
+function extractLichessGameIdFromUrl(urlObj: URL): string | null {
+  const parts = urlObj.pathname.split('/').filter(Boolean);
+  if (parts.length === 0) return null;
+  if (parts[0] === 'game' && parts[1] === 'export' && parts[2]) {
+    return parts[2].replace(/\.pgn$/i, '').slice(0, 8);
+  }
+  const candidate = parts[0].replace(/[^a-zA-Z0-9]/g, '');
+  if (candidate.length >= 8 && parts[0] !== 'broadcast') {
+    return candidate.slice(0, 8);
+  }
+  return null;
 }
 
-function canUseBackendApi(): boolean {
-  const base = resolveApiBase();
-  return !isNativeAndroid() || Boolean(base);
+function extractChessComGameInfoFromUrl(urlObj: URL): { type: 'live' | 'daily'; id: string } | null {
+  const parts = urlObj.pathname.split('/').filter(Boolean);
+  for (let i = 0; i < parts.length - 1; i++) {
+    if ((parts[i] === 'live' || parts[i] === 'daily') && /^\d+$/.test(parts[i + 1])) {
+      return { type: parts[i] as 'live' | 'daily', id: parts[i + 1] };
+    }
+    if (parts[i] === 'game' && /^\d+$/.test(parts[i + 1])) {
+      return { type: 'live', id: parts[i + 1] };
+    }
+  }
+  return null;
 }
 
-function apiEndpoint(path: string): string {
-  const base = resolveApiBase();
-  return base ? `${base}${path}` : path;
+/**
+ * Imports a public chess game PGN from a URL.
+ * Uses the backend proxy when reachable, and falls back directly to Lichess / broadcast CORS APIs
+ * so standalone Android APKs and static builds work with zero backend server.
+ */
+export async function importChessGameFromUrl(
+  rawUrl: string,
+  lang: Language = 'en'
+): Promise<string> {
+  const cleaned = rawUrl.trim();
+  if (!cleaned) {
+    throw new Error(lang === 'ar' ? 'أدخل رابط مباراة شطرنج صحيح.' : 'Please enter a valid chess game URL.');
+  }
+
+  let parsedUrl: URL;
+  try {
+    parsedUrl = new URL(cleaned);
+  } catch {
+    throw new Error(lang === 'ar' ? 'صيغة الرابط غير صحيحة.' : 'Invalid URL format.');
+  }
+
+  if (parsedUrl.protocol !== 'https:' && parsedUrl.protocol !== 'http:') {
+    throw new Error(lang === 'ar' ? 'يدعم التطبيق روابط HTTP/HTTPS فقط.' : 'Only HTTP/HTTPS URLs are supported.');
+  }
+
+  // 1. Try backend proxy first if configured/reachable
+  if (canReachBackendApi()) {
+    try {
+      const res = await fetch(resolveApiUrl('/api/import-url'), {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ url: cleaned }),
+        signal: AbortSignal.timeout(10000),
+      });
+      const contentType = (res.headers.get('content-type') || '').toLowerCase();
+      if (contentType.includes('application/json')) {
+        const data = (await res.json()) as { pgn?: string; error?: string };
+        if (res.ok && data.pgn) {
+          return data.pgn;
+        }
+        if (res.ok === false && res.status !== 404 && data.error) {
+          throw new Error(data.error);
+        }
+      }
+    } catch (err) {
+      // If it was an explicit domain error from backend (not 404/network/HTML), propagate on non-Lichess URLs
+      const msg = err instanceof Error ? err.message : '';
+      if (msg && !/failed to fetch|network|abort|timeout|404/i.test(msg)) {
+        const hostCheck = parsedUrl.hostname.toLowerCase();
+        if (!hostCheck.includes('lichess.org')) {
+          throw err;
+        }
+      }
+    }
+  }
+
+  // 2. Direct client-side CORS import (100% serverless)
+  const host = parsedUrl.hostname.toLowerCase();
+
+  if (host === 'lichess.org' || host.endsWith('.lichess.org')) {
+    const parts = parsedUrl.pathname.split('/').filter(Boolean);
+    if (parts[0] === 'broadcast' && parts.length >= 3) {
+      const lastSeg = parts[parts.length - 1].replace(/[^a-zA-Z0-9]/g, '');
+      if (lastSeg.length >= 6) {
+        const bcRes = await fetch(
+          `https://lichess.org/api/broadcast/round/${encodeURIComponent(lastSeg)}.pgn`,
+          { signal: AbortSignal.timeout(10000) }
+        );
+        if (bcRes.ok) {
+          const bcPgn = (await bcRes.text()).trim();
+          if (bcPgn.length >= 5) return bcPgn;
+        }
+      }
+    }
+
+    const gameId = extractLichessGameIdFromUrl(parsedUrl);
+    if (!gameId) {
+      throw new Error(
+        lang === 'ar'
+          ? 'تعذر استخراج معرّف مباراة Lichess من هذا الرابط.'
+          : 'Could not extract a Lichess game ID from this URL.'
+      );
+    }
+
+    const upstream = await fetch(
+      `https://lichess.org/game/export/${encodeURIComponent(gameId)}?clocks=true&evals=false`,
+      {
+        headers: { Accept: 'application/x-chess-pgn, text/plain' },
+        signal: AbortSignal.timeout(10000),
+      }
+    );
+    if (!upstream.ok) {
+      throw new Error(
+        lang === 'ar'
+          ? `أرجع موقع Lichess الرمز ${upstream.status}. تأكد من أن المباراة عامة.`
+          : `Lichess returned status ${upstream.status}. Ensure the game is public.`
+      );
+    }
+    const pgn = (await upstream.text()).trim();
+    if (pgn.length < 5) {
+      throw new Error(lang === 'ar' ? 'ملف PGN فارغ من Lichess.' : 'Empty PGN returned from Lichess.');
+    }
+    return pgn;
+  }
+
+  if (host === 'chess.com' || host === 'www.chess.com' || host.endsWith('.chess.com')) {
+    const info = extractChessComGameInfoFromUrl(parsedUrl);
+    if (info) {
+      try {
+        const cbRes = await fetch(
+          `https://www.chess.com/callback/${info.type}/game/${info.id}`,
+          {
+            headers: { Accept: 'application/json' },
+            signal: AbortSignal.timeout(8000),
+          }
+        );
+        if (cbRes.ok) {
+          const cbData = (await cbRes.json()) as { game?: { pgn?: string } };
+          if (cbData?.game?.pgn) {
+            return cbData.game.pgn;
+          }
+        }
+      } catch {
+        // Chess.com blocks direct cross-origin callback requests on browsers/WebViews
+      }
+    }
+    throw new Error(
+      lang === 'ar'
+        ? 'روابط Chess.com الفردية مقيدة بالمتصفح بدون خادم؛ استورد مباريات اللاعب من تبويب "حساب لاعب (Chess.com)" أو الصق نص PGN.'
+        : 'Chess.com restricts direct single-game URL fetch without a proxy server. Use the "Player Profile (Chess.com)" tab or paste PGN.'
+    );
+  }
+
+  throw new Error(
+    lang === 'ar'
+      ? 'الروابط المباشرة المدعومة حالياً هي Lichess و Chess.com. للمواقع الأخرى انسخ PGN والصقه مباشرة.'
+      : 'Supported URLs are lichess.org and chess.com. For other sites, paste or upload the PGN directly.'
+  );
 }
 
 function parseYear(dateStr?: string): number {

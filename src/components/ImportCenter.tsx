@@ -25,6 +25,7 @@ import {
 import { CURATED_GAMES } from '../data/masterGames';
 import { VIRAL_TRAPS, buildPlaylistFromTraps } from '../data/viralTraps';
 import type { Translations } from '../i18n/translations';
+import { canReachBackendApi, resolveApiUrl } from '../services/androidNativeService';
 import {
   DEFAULT_GM_WATCHLIST,
   QUICK_SMART_REQUESTS,
@@ -32,6 +33,7 @@ import {
   fetchBroadcastTournamentGames,
   fetchLiveBroadcasts,
   fetchRecentFinishedMatches,
+  importChessGameFromUrl,
   runSmartChessSearch,
   syncWatchlistPlayers,
 } from '../services/chessDiscoveryService';
@@ -95,12 +97,6 @@ interface RemoteProfileGame {
   speed: string;
   url: string;
   pgn: string;
-}
-
-function resolveApiUrl(path: string): string {
-  const configured = import.meta.env.VITE_API_BASE_URL;
-  const base = typeof configured === 'string' ? configured.trim().replace(/\/+$/, '') : '';
-  return base ? `${base}${path}` : path;
 }
 
 export const ImportCenter: React.FC<ImportCenterProps> = ({
@@ -446,27 +442,29 @@ export const ImportCenter: React.FC<ImportCenterProps> = ({
     setProfileError(null);
     try {
       let importedGames: RemoteProfileGame[] = [];
-      let serverFailed = false;
-      try {
-        const res = await fetch(resolveApiUrl('/api/import-profile'), {
-          method: 'POST',
-          headers: { 'Content-Type': 'application/json' },
-          body: JSON.stringify({
-            platform: profilePlatform,
-            username: cleanUser,
-            max: 12,
-          }),
-          signal: AbortSignal.timeout(12000),
-        });
-        const rawText = await res.text();
-        const data = JSON.parse(rawText) as { games?: RemoteProfileGame[]; error?: string };
-        if (res.ok) {
-          importedGames = data.games || [];
-        } else {
+      let serverFailed = !canReachBackendApi();
+      if (!serverFailed) {
+        try {
+          const res = await fetch(resolveApiUrl('/api/import-profile'), {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({
+              platform: profilePlatform,
+              username: cleanUser,
+              max: 12,
+            }),
+            signal: AbortSignal.timeout(12000),
+          });
+          const rawText = await res.text();
+          const data = JSON.parse(rawText) as { games?: RemoteProfileGame[]; error?: string };
+          if (res.ok) {
+            importedGames = data.games || [];
+          } else {
+            serverFailed = true;
+          }
+        } catch {
           serverFailed = true;
         }
-      } catch {
-        serverFailed = true;
       }
 
       if (serverFailed || importedGames.length === 0) {
@@ -530,22 +528,8 @@ export const ImportCenter: React.FC<ImportCenterProps> = ({
     setUrlLoading(true);
     setUrlError(null);
     try {
-      const res = await fetch(resolveApiUrl('/api/import-url'), {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ url: urlText.trim() }),
-      });
-      const rawText = await res.text();
-      let data: { pgn?: string; error?: string } = {};
-      try {
-        data = JSON.parse(rawText) as { pgn?: string; error?: string };
-      } catch {
-        throw new Error('Server returned an unexpected response while importing URL.');
-      }
-      if (!res.ok || !data.pgn) {
-        throw new Error(data.error || 'Could not import game from URL');
-      }
-      setPgnText(data.pgn);
+      const pgn = await importChessGameFromUrl(urlText.trim(), lang);
+      setPgnText(pgn);
       setMode('pgn');
     } catch (err) {
       setUrlError(err instanceof Error ? err.message : 'Failed to fetch URL');

@@ -268,7 +268,7 @@ jobs:
                           return;
                       }
 
-                      Locale locale = "ar".equals(lang) ? new Locale("ar") : Locale.US;
+                      Locale locale = "ar".equals(lang) ? Locale.forLanguageTag("ar") : Locale.US;
                       int langStatus = tts.setLanguage(locale);
                       if (langStatus == TextToSpeech.LANG_MISSING_DATA || langStatus == TextToSpeech.LANG_NOT_SUPPORTED) {
                           tts.setLanguage(Locale.getDefault());
@@ -291,12 +291,15 @@ jobs:
                           tts.setSpeechRate(1.04f);
                       }
 
+                      String cleanText = text.replaceAll("[*_`#]+", " ").replaceAll("\\s+", " ").trim();
+                      if (cleanText.isEmpty()) cleanText = text;
+
                       String utteranceId = "sm_" + UUID.randomUUID().toString();
                       File outFile = new File(getContext().getCacheDir(), utteranceId + ".wav");
                       pendingTasks.put(utteranceId, new PendingTask(call, outFile));
 
                       Bundle params = new Bundle();
-                      int result = tts.synthesizeToFile(text, params, outFile, utteranceId);
+                      int result = tts.synthesizeToFile(cleanText, params, outFile, utteranceId);
                       if (result != TextToSpeech.SUCCESS) {
                           pendingTasks.remove(utteranceId);
                           outFile.delete();

@@ -1777,30 +1777,46 @@ async function startServer() {
           const key = apiKeys[(startOffset + attempt) % apiKeys.length];
           const ttsAi = getTtsClientForKey(key);
           try {
-            const response = await ttsAi.models.generateContent({
-              model: modelName,
-              contents: [
-                {
-                  role: 'user',
-                  parts: [
-                    {
-                      text,
-                      speechMetadata: { style },
-                    } as { text: string; speechMetadata: { style: string } },
-                  ],
-                },
-              ],
-              config: {
-                responseModalities: ['AUDIO'],
-                speechConfig: {
-                  voiceConfig: {
-                    prebuiltVoiceConfig: { voiceName },
+            const runTtsCall = async (includeStyle: boolean) =>
+              ttsAi.models.generateContent({
+                model: modelName,
+                contents: [
+                  {
+                    role: 'user',
+                    parts: [
+                      includeStyle
+                        ? ({
+                            text,
+                            speechMetadata: { style },
+                          } as { text: string; speechMetadata: { style: string } })
+                        : { text },
+                    ],
+                  },
+                ],
+                config: {
+                  responseModalities: ['AUDIO'],
+                  speechConfig: {
+                    voiceConfig: {
+                      prebuiltVoiceConfig: { voiceName },
+                    },
                   },
                 },
-              },
-            });
+              });
 
-            const base64Audio = response.candidates?.[0]?.content?.parts?.[0]?.inlineData?.data;
+            let response;
+            try {
+              response = await runTtsCall(true);
+            } catch (styleErr) {
+              const errMsg = styleErr instanceof Error ? styleErr.message : String(styleErr);
+              if (/400|INVALID_ARGUMENT|speechMetadata|style/i.test(errMsg)) {
+                response = await runTtsCall(false);
+              } else {
+                throw styleErr;
+              }
+            }
+
+            const parts = response.candidates?.[0]?.content?.parts || [];
+            const base64Audio = parts.find((p) => Boolean(p.inlineData?.data))?.inlineData?.data;
             if (!base64Audio) {
               lastErr = new Error('TTS model returned no audio data.');
               continue;
@@ -1817,7 +1833,7 @@ async function startServer() {
             const transient = isTransientGeminiError(err);
             const keyIssue = isKeyOrQuotaError(err);
             if (!transient && !keyIssue) {
-              break outerTts;
+              break;
             }
             if (attempt < totalTries - 1) {
               await waitMs(transient ? 900 * Math.pow(1.8, Math.min(attempt, 2)) : 250);

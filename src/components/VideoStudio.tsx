@@ -58,12 +58,15 @@ import {
 import { VIRAL_TRAPS, buildPlaylistFromTraps } from '../data/viralTraps';
 import type { Translations } from '../i18n/translations';
 import {
+  canReachBackendApi,
   fetchAiServerStatus,
-  resolveApiUrl,
+  isNativeAndroid,
+  resolveApiBaseUrl,
   saveAndShareBlob,
   synthesizeSpeechClip,
   triggerHaptic,
 } from '../services/androidNativeService';
+import { importChessGameFromUrl } from '../services/chessDiscoveryService';
 import {
   generateAiStoryScript,
   generateAiTournamentStoryScript,
@@ -1090,13 +1093,18 @@ export const VideoStudio: React.FC<VideoStudioProps> = ({
         }
       }
 
+      const usingOfflineStory = !canReachBackendApi() || !aiServerStatus.reachable;
       setStoryProgress(
         isMultiTournament
           ? lang === 'ar'
-            ? `تحليل سيناريو البطولة (${playlistItems.length} مباريات)...`
-            : `Gemini AI tournament script (${playlistItems.length} games)...`
+            ? `إعداد سيناريو البطولة (${playlistItems.length} مباريات)...`
+            : `${usingOfflineStory ? 'On-device' : 'AI'} tournament script (${playlistItems.length} games)...`
           : lang === 'ar'
-          ? 'تحليل وتقسيم جميني AI...'
+          ? usingOfflineStory
+            ? 'صياغة القصة من تحليل المحرك...'
+            : 'تحليل وتقسيم جميني AI...'
+          : usingOfflineStory
+          ? 'Building on-device story script...'
           : 'Gemini AI segmenting...'
       );
       const styleMode: CommentaryStyleMode = styleOverride || settings.commentaryStyleMode || 'deep';
@@ -1161,7 +1169,9 @@ export const VideoStudio: React.FC<VideoStudioProps> = ({
 
     setGeneratingVoice(true);
     const selectedPersona = getGeminiVoicePersona(settings.voiceoverVoice, lang);
-    const voiceStyle = lang === 'ar' ? selectedPersona.styleAr : selectedPersona.styleEn;
+    const voiceStyle = lang === 'ar'
+      ? `Spoken in clear Modern Standard Arabic. ${selectedPersona.styleEn}`
+      : selectedPersona.styleEn;
     const updatedSegments = activeSegments.map((s) => ({ ...s }));
 
     try {
@@ -1227,7 +1237,9 @@ export const VideoStudio: React.FC<VideoStudioProps> = ({
       let audioToPlay = seg.audioBase64;
       if (!audioToPlay) {
         const selectedPersona = getGeminiVoicePersona(settings.voiceoverVoice, lang);
-        const voiceStyle = lang === 'ar' ? selectedPersona.styleAr : selectedPersona.styleEn;
+        const voiceStyle = lang === 'ar'
+          ? `Spoken in clear Modern Standard Arabic. ${selectedPersona.styleEn}`
+          : selectedPersona.styleEn;
         const { audioBase64, source } = await synthesizeSpeechClip(seg.text, lang, {
           voiceName: selectedPersona.id,
           style: voiceStyle,
@@ -1283,7 +1295,9 @@ export const VideoStudio: React.FC<VideoStudioProps> = ({
     try {
       const persona = getGeminiVoicePersona(voiceId, lang);
       const sampleText = lang === 'ar' ? persona.sampleAr : persona.sampleEn;
-      const sampleStyle = lang === 'ar' ? persona.styleAr : persona.styleEn;
+      const sampleStyle = lang === 'ar'
+        ? `Spoken in clear Modern Standard Arabic. ${persona.styleEn}`
+        : persona.styleEn;
       const { audioBase64, source } = await synthesizeSpeechClip(sampleText, lang, {
         voiceName: persona.id,
         style: sampleStyle,
@@ -1643,23 +1657,9 @@ export const VideoStudio: React.FC<VideoStudioProps> = ({
     setFetchingUrl(true);
     setImportError(null);
     try {
-      const res = await fetch(resolveApiUrl('/api/import-url'), {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ url: urlInput.trim() }),
-      });
-      const rawText = await res.text();
-      let data: { pgn?: string; error?: string } = {};
-      try {
-        data = JSON.parse(rawText) as { pgn?: string; error?: string };
-      } catch {
-        throw new Error('Server returned an unexpected response while importing URL.');
-      }
-      if (!res.ok || !data.pgn) {
-        throw new Error(data.error || 'Failed to import URL');
-      }
-      setPgnInput(data.pgn);
-      loadPgnStringOrPlaylist(data.pgn);
+      const pgn = await importChessGameFromUrl(urlInput.trim(), lang);
+      setPgnInput(pgn);
+      loadPgnStringOrPlaylist(pgn);
     } catch (err) {
       setImportError(err instanceof Error ? err.message : 'Failed to fetch URL');
     } finally {
@@ -6232,47 +6232,62 @@ export const VideoStudio: React.FC<VideoStudioProps> = ({
 
                   <p className="text-[11px] text-gray-400 leading-relaxed">{t.studio.aiStoryDesc}</p>
 
-                  {/* Live Voice Backend & Secret Status Banner */}
-                  <div
-                    className={`rounded-lg border px-2.5 py-2 flex items-start justify-between gap-2 text-[11px] ${
-                      !aiServerStatus.reachable
-                        ? 'bg-red-500/12 border-red-400/35 text-red-200'
-                        : !aiServerStatus.configured
-                        ? 'bg-amber-500/12 border-amber-400/35 text-amber-200'
-                        : 'bg-emerald-500/10 border-emerald-500/30 text-emerald-200'
-                    }`}
-                  >
-                    <div className="min-w-0 leading-relaxed">
-                      {!aiServerStatus.reachable ? (
-                        <span>
-                          {lang === 'ar'
-                            ? 'خادم الصوت غير متصل حالياً. اضغط إعادة الفحص أو أعد تشغيل المعاينة (أو استخدم تسجيل المايك ورفع الصوت بالأسفل بدون خادم).'
-                            : 'Voice server is currently unreachable. Click Recheck or restart preview (Mic & Audio upload below work offline).'}
-                        </span>
-                      ) : !aiServerStatus.configured ? (
-                        <span>
-                          {lang === 'ar'
-                            ? 'الخادم متصل، لكن مفتاح GEMINI_API_KEY غير مقروء في البيئة. تأكد من تسمية المفتاح GEMINI_API_KEY في Settings > Secrets ثم حدّث المعاينة.'
-                            : 'Server is online, but GEMINI_API_KEY is not active in the environment. Ensure your secret is named GEMINI_API_KEY in Settings > Secrets, then refresh.'}
-                        </span>
-                      ) : (
-                        <span>
-                          {lang === 'ar'
-                            ? 'خادم الصوت الذكي Gemini AI متصل وجاهز.'
-                            : 'Gemini AI Voice server connected and ready.'}
-                        </span>
-                      )}
-                    </div>
-                    <button
-                      type="button"
-                      disabled={aiServerStatus.checking}
-                      onClick={() => refreshAiStatus()}
-                      className="inline-flex items-center gap-1 px-2 py-1 rounded bg-white/10 hover:bg-white/18 text-[10px] font-semibold text-white shrink-0 cursor-pointer disabled:opacity-50"
-                    >
-                      <RefreshCw className={`w-3 h-3 ${aiServerStatus.checking ? 'animate-spin' : ''}`} />
-                      <span>{lang === 'ar' ? 'فحص' : 'Check'}</span>
-                    </button>
-                  </div>
+                  {/* Live Voice Mode & Backend Status Banner */}
+                  {(() => {
+                    const standaloneAndroid = isNativeAndroid() && !resolveApiBaseUrl();
+                    const positiveMode =
+                      standaloneAndroid || (aiServerStatus.reachable && aiServerStatus.configured);
+                    return (
+                      <div
+                        className={`rounded-lg border px-2.5 py-2 flex items-start justify-between gap-2 text-[11px] ${
+                          positiveMode
+                            ? 'bg-emerald-500/10 border-emerald-500/30 text-emerald-200'
+                            : !aiServerStatus.reachable
+                            ? 'bg-sky-500/10 border-sky-400/30 text-sky-200'
+                            : 'bg-amber-500/12 border-amber-400/35 text-amber-200'
+                        }`}
+                      >
+                        <div className="min-w-0 leading-relaxed">
+                          {standaloneAndroid ? (
+                            <span>
+                              {lang === 'ar'
+                                ? 'وضع الأندرويد المستقل (بدون خادم): تقسيم القصة بالمحرك والنطق الصوتي المدمج على جهازك يعملان مباشرة 100% بدون سيرفر.'
+                                : 'Standalone Android Mode (No Server): On-device story scripting and native Android voiceover work 100% without a server.'}
+                            </span>
+                          ) : !aiServerStatus.reachable ? (
+                            <span>
+                              {lang === 'ar'
+                                ? 'وضع العمل المباشر بدون خادم: التحليل، تقسيم القصة، وتصدير الفيديو، وتسجيل المايك ورفع الصوت تعمل كلها مباشرة. (ربط خادم اختياري في الإعدادات لتشغيل أصوات Gemini السحابية)'
+                                : 'Serverless Mode: Engine analysis, story scripting, video export, and mic/audio recording work directly without a server. (Optional server URL in Settings unlocks Gemini cloud voices)'}
+                            </span>
+                          ) : !aiServerStatus.configured ? (
+                            <span>
+                              {lang === 'ar'
+                                ? 'الخادم متصل، لكن مفتاح GEMINI_API_KEY غير مضاف في الخادم. يمكنك متابعة التقسيم أو استخدام النطق على الأندرويد / المايكروفون.'
+                                : 'Server is online, but GEMINI_API_KEY is not active on the server. Device TTS / Mic recording remain ready.'}
+                            </span>
+                          ) : (
+                            <span>
+                              {lang === 'ar'
+                                ? 'خادم الصوت الذكي Gemini AI متصل وجاهز.'
+                                : 'Gemini AI Voice server connected and ready.'}
+                            </span>
+                          )}
+                        </div>
+                        {!standaloneAndroid && (
+                          <button
+                            type="button"
+                            disabled={aiServerStatus.checking}
+                            onClick={() => refreshAiStatus()}
+                            className="inline-flex items-center gap-1 px-2 py-1 rounded bg-white/10 hover:bg-white/18 text-[10px] font-semibold text-white shrink-0 cursor-pointer disabled:opacity-50"
+                          >
+                            <RefreshCw className={`w-3 h-3 ${aiServerStatus.checking ? 'animate-spin' : ''}`} />
+                            <span>{lang === 'ar' ? 'فحص' : 'Check'}</span>
+                          </button>
+                        )}
+                      </div>
+                    );
+                  })()}
 
                   {/* Master Voiceover Volume Slider */}
                   <div>

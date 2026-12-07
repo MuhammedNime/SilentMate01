@@ -483,9 +483,16 @@ export async function fetchAiServerStatus(): Promise<{
       signal: AbortSignal.timeout(5000),
     });
     if (!res.ok) {
-      return { reachable: true, configured: false, keyCount: 0 };
+      return { reachable: false, configured: false, keyCount: 0 };
     }
-    const data = (await res.json()) as { configured?: boolean; keyCount?: number };
+    const contentType = (res.headers.get('content-type') || '').toLowerCase();
+    if (!contentType.includes('application/json')) {
+      return { reachable: false, configured: false, keyCount: 0 };
+    }
+    const data = (await res.json()) as { ok?: boolean; configured?: boolean; keyCount?: number };
+    if (data.ok === false) {
+      return { reachable: false, configured: false, keyCount: 0 };
+    }
     return {
       reachable: true,
       configured: Boolean(data.configured),
@@ -517,14 +524,29 @@ export async function synthesizeSpeechClip(
         signal: AbortSignal.timeout(25000),
       });
       const rawText = await res.text();
+      const contentType = (res.headers.get('content-type') || '').toLowerCase();
       let data: { audioBase64?: string; error?: string } = {};
+      const looksLikeStaticHost =
+        res.status === 404 && !contentType.includes('application/json');
+
+      if (looksLikeStaticHost || (!contentType.includes('application/json') && rawText.trim().startsWith('<'))) {
+        if (isNativeAndroid()) {
+          throw new Error('__USE_NATIVE_TTS__');
+        }
+        throw new Error(
+          lang === 'ar'
+            ? 'المتصفح يعمل بدون خادم حالياً. لتوليد صوت تلقائي بدون خادم استخدم تطبيق الأندرويد APK (يحتوي نطقاً صوتياً مدمجاً)، أو سجّل بصوتك من المايكروفون.'
+            : 'Running without a backend server. Use the Android APK for built-in offline voice synthesis, connect a server URL in Settings, or record via microphone.'
+        );
+      }
+
       try {
         data = JSON.parse(rawText) as { audioBase64?: string; error?: string };
       } catch {
         throw new Error(
           lang === 'ar'
-            ? 'تعذر قراءة استجابة خدمة الصوت من الخادم. تأكد من تشغيل الخادم وإعداد GEMINI_API_KEY في Settings > Secrets.'
-            : 'Voice service returned a non-JSON response. Please verify the server and GEMINI_API_KEY in Settings > Secrets.'
+            ? 'تعذر قراءة استجابة خدمة الصوت من الخادم. تأكد من تشغيل الخادم وإعداد GEMINI_API_KEY.'
+            : 'Voice service returned a non-JSON response. Please verify the server and GEMINI_API_KEY.'
         );
       }
       if (!res.ok || !data.audioBase64) {
@@ -546,7 +568,15 @@ export async function synthesizeSpeechClip(
   }
 
   if (isNativeAndroid()) {
-    const nativeRes = await SilentMateTts.synthesize({ text, lang, voiceName });
+    const cleanSpeechText = text
+      .replace(/[*_`#]+/g, ' ')
+      .replace(/\s+/g, ' ')
+      .trim();
+    const nativeRes = await SilentMateTts.synthesize({
+      text: cleanSpeechText || text,
+      lang,
+      voiceName,
+    });
     if (nativeRes?.audioBase64) {
       return { audioBase64: nativeRes.audioBase64, source: 'android-tts' };
     }
@@ -557,5 +587,9 @@ export async function synthesizeSpeechClip(
     );
   }
 
-  throw new Error('Voice synthesis is unavailable.');
+  throw new Error(
+    lang === 'ar'
+      ? 'النطق التلقائي بدون خادم يعمل مدمجاً على تطبيق الأندرويد، أو عبر المايكروفون هنا.'
+      : 'Offline device voice synthesis is built into the Android app; on static web, use mic/audio upload or connect a server.'
+  );
 }

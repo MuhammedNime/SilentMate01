@@ -1,4 +1,4 @@
-import { isNativeAndroid } from './androidNativeService';
+import { canReachBackendApi, resolveApiUrl } from './androidNativeService';
 import type { Language, ParsedGame } from '../types/chess';
 
 interface ExplorerMoveStats {
@@ -32,22 +32,11 @@ export interface NoveltyDetectionResult {
   summaryAr: string;
 }
 
-function apiEndpoint(path: string): string {
-  const configured = import.meta.env.VITE_API_BASE_URL;
-  const base = typeof configured === 'string' ? configured.trim().replace(/\/+$/, '') : '';
-  return base ? `${base}${path}` : path;
-}
-
-function canUseBackend(): boolean {
-  const configured = import.meta.env.VITE_API_BASE_URL;
-  return !isNativeAndroid() || Boolean(configured && configured.trim());
-}
-
 async function queryMastersExplorer(fen: string): Promise<ExplorerResponse | null> {
-  if (canUseBackend()) {
+  if (canReachBackendApi()) {
     try {
       const res = await fetch(
-        apiEndpoint(`/api/discovery/opening-explorer?fen=${encodeURIComponent(fen)}`),
+        resolveApiUrl(`/api/discovery/opening-explorer?fen=${encodeURIComponent(fen)}`),
         { signal: AbortSignal.timeout(6000) }
       );
       if (res.ok) {
