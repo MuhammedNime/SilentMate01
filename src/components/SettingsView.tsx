@@ -1,8 +1,15 @@
 import React, { useEffect, useState } from 'react';
-import { Bell, Check, Cloud, LogIn, LogOut, RefreshCw, Smartphone, Trash2 } from 'lucide-react';
+import { Bell, Check, Cloud, LogIn, LogOut, RefreshCw, RotateCcw, Server, Smartphone, Trash2, Wifi, WifiOff } from 'lucide-react';
 import { BOARD_THEMES, PIECE_THEMES } from '../data/themesAndTemplates';
 import type { Translations } from '../i18n/translations';
-import { isNativeAndroid, triggerHaptic } from '../services/androidNativeService';
+import {
+  getRuntimeApiBaseUrl,
+  isNativeAndroid,
+  resolveApiBaseUrl,
+  setRuntimeApiBaseUrl,
+  testBackendHealth,
+  triggerHaptic,
+} from '../services/androidNativeService';
 import {
   dispatchOsMatchNotification,
   getDefaultAlertPlayersString,
@@ -54,6 +61,33 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
   const [confirmClear, setConfirmClear] = useState(false);
   const [savedToast, setSavedToast] = useState(false);
   const [notifPermission, setNotifPermission] = useState<'granted' | 'denied' | 'prompt' | 'unsupported'>('prompt');
+  const [backendDraftUrl, setBackendDraftUrl] = useState<string>(
+    () => settings.cloudServerUrl ?? getRuntimeApiBaseUrl() ?? ''
+  );
+  const [testingBackend, setTestingBackend] = useState(false);
+  const [backendTestResult, setBackendTestResult] = useState<{
+    ok: boolean;
+    ffmpeg: boolean;
+    aiConfigured: boolean;
+    keyCount: number;
+    testedUrl: string;
+    error?: string;
+  } | null>(null);
+
+  useEffect(() => {
+    setBackendDraftUrl(settings.cloudServerUrl ?? getRuntimeApiBaseUrl() ?? '');
+  }, [settings.cloudServerUrl]);
+
+  const handleTestBackend = async (override?: string) => {
+    if (testingBackend) return;
+    setTestingBackend(true);
+    try {
+      const res = await testBackendHealth(override ?? backendDraftUrl);
+      setBackendTestResult(res);
+    } finally {
+      setTestingBackend(false);
+    }
+  };
 
   useEffect(() => {
     getNotificationPermissionState().then(setNotifPermission).catch(() => {});
@@ -188,6 +222,162 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
                 />
               </button>
             </div>
+          </div>
+        )}
+      </section>
+
+      {/* Cloud Backend URL & Android Server Bridge */}
+      <section className="rounded-2xl border border-white/10 bg-[#12151C] p-5 space-y-3.5">
+        <div className="flex flex-wrap items-start justify-between gap-3">
+          <div className="flex items-start gap-3 min-w-0">
+            <div className="p-2.5 rounded-xl bg-sky-500/15 text-sky-400 shrink-0">
+              <Server className="w-5 h-5" />
+            </div>
+            <div className="min-w-0">
+              <h2 className="text-sm font-bold text-white">
+                {lang === 'ar'
+                  ? 'خادم السحابة للصوت الذكي و FFmpeg (للويب والأندرويد)'
+                  : 'Cloud AI Voice & FFmpeg Server Bridge'}
+              </h2>
+              <p className="text-xs text-gray-400 mt-0.5 leading-relaxed">
+                {lang === 'ar'
+                  ? 'اربط تطبيق الأندرويد APK أو الويب بعنوان خادمك السحابي لتشغيل تعليق جميني الصوتي وتصدير FFmpeg من أي جهاز.'
+                  : 'Connect your Android APK or Web client to your deployed backend URL for Gemini AI voiceovers and server FFmpeg export.'}
+              </p>
+            </div>
+          </div>
+          <span className="text-[10px] font-mono px-2.5 py-1 rounded-lg bg-[#0B0D11] border border-white/10 text-gray-300 shrink-0">
+            {resolveApiBaseUrl() || (isNativeAndroid() ? 'Offline / Local' : 'Same Origin')}
+          </span>
+        </div>
+
+        <div className="flex flex-col sm:flex-row gap-2 text-xs">
+          <input
+            type="url"
+            dir="ltr"
+            value={backendDraftUrl}
+            onChange={(e) => setBackendDraftUrl(e.target.value)}
+            placeholder="https://your-silentmate-server.run.app"
+            className="flex-1 rounded-xl bg-[#0B0D11] border border-white/12 px-3 py-2 text-white font-mono text-xs focus:border-[#D4A853] focus:outline-none"
+          />
+          <div className="flex flex-wrap items-center gap-1.5">
+            <button
+              type="button"
+              onClick={() => {
+                const normalized = setRuntimeApiBaseUrl(backendDraftUrl);
+                setBackendDraftUrl(normalized);
+                patch({ cloudServerUrl: normalized || undefined });
+                void handleTestBackend(normalized);
+              }}
+              className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-xl bg-[#D4A853] hover:bg-[#E2BA6A] text-[#0B0D11] font-bold cursor-pointer"
+            >
+              <Check className="w-3.5 h-3.5" />
+              <span>{lang === 'ar' ? 'حفظ وفحص' : 'Save & Test'}</span>
+            </button>
+            <button
+              type="button"
+              disabled={testingBackend}
+              onClick={() => handleTestBackend(backendDraftUrl)}
+              className="inline-flex items-center gap-1.5 px-3 py-2 rounded-xl bg-white/8 hover:bg-white/15 border border-white/10 text-gray-200 font-semibold cursor-pointer disabled:opacity-50"
+            >
+              <RefreshCw className={`w-3.5 h-3.5 ${testingBackend ? 'animate-spin' : ''}`} />
+              <span>{lang === 'ar' ? 'فحص الاتصال' : 'Test Connection'}</span>
+            </button>
+            {!isNativeAndroid() && typeof window !== 'undefined' && (
+              <button
+                type="button"
+                onClick={() => {
+                  const origin = window.location.origin;
+                  setBackendDraftUrl(origin);
+                  setRuntimeApiBaseUrl(origin);
+                  patch({ cloudServerUrl: origin });
+                  void handleTestBackend(origin);
+                }}
+                className="px-2.5 py-2 rounded-xl bg-white/6 hover:bg-white/12 text-gray-300 font-medium cursor-pointer"
+              >
+                {lang === 'ar' ? 'العنوان الحالي' : 'Use Current Host'}
+              </button>
+            )}
+            {(backendDraftUrl || settings.cloudServerUrl) && (
+              <button
+                type="button"
+                onClick={() => {
+                  setBackendDraftUrl('');
+                  setRuntimeApiBaseUrl('');
+                  patch({ cloudServerUrl: undefined });
+                  setBackendTestResult(null);
+                }}
+                className="p-2 rounded-xl bg-white/6 hover:bg-red-500/20 text-gray-300 hover:text-red-300 cursor-pointer"
+                title={lang === 'ar' ? 'استعادة الافتراضي' : 'Reset Default'}
+              >
+                <RotateCcw className="w-3.5 h-3.5" />
+              </button>
+            )}
+          </div>
+        </div>
+
+        {backendTestResult && (
+          <div
+            className={`rounded-xl border p-3 text-xs space-y-2 ${
+              backendTestResult.ok
+                ? 'bg-emerald-500/10 border-emerald-500/30 text-emerald-200'
+                : 'bg-red-500/10 border-red-500/30 text-red-200'
+            }`}
+          >
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <div className="flex items-center gap-1.5 font-bold">
+                {backendTestResult.ok ? (
+                  <Wifi className="w-4 h-4 text-emerald-400" />
+                ) : (
+                  <WifiOff className="w-4 h-4 text-red-400" />
+                )}
+                <span>
+                  {backendTestResult.ok
+                    ? lang === 'ar'
+                      ? 'الخادم متصل ويعمل بنجاح'
+                      : 'Backend server connected'
+                    : lang === 'ar'
+                    ? 'تعذر الوصول إلى الخادم'
+                    : 'Server unreachable'}
+                </span>
+              </div>
+              <span className="font-mono text-[10px] opacity-80 truncate max-w-full" dir="ltr">
+                {backendTestResult.testedUrl}
+              </span>
+            </div>
+
+            {backendTestResult.ok ? (
+              <div className="flex flex-wrap gap-2 text-[11px]">
+                <span
+                  className={`px-2 py-0.5 rounded font-semibold ${
+                    backendTestResult.aiConfigured
+                      ? 'bg-emerald-500/20 text-emerald-200'
+                      : 'bg-amber-500/20 text-amber-200'
+                  }`}
+                >
+                  {backendTestResult.aiConfigured
+                    ? lang === 'ar'
+                      ? `Gemini AI جاهز (${backendTestResult.keyCount})`
+                      : `Gemini AI Ready (${backendTestResult.keyCount})`
+                    : lang === 'ar'
+                    ? 'Gemini AI غير مفعّل في الخادم'
+                    : 'Gemini AI key missing on server'}
+                </span>
+                <span
+                  className={`px-2 py-0.5 rounded font-semibold ${
+                    backendTestResult.ffmpeg
+                      ? 'bg-sky-500/20 text-sky-200'
+                      : 'bg-white/10 text-gray-300'
+                  }`}
+                >
+                  FFmpeg: {backendTestResult.ffmpeg ? (lang === 'ar' ? 'متاح' : 'Ready') : (lang === 'ar' ? 'غير متاح' : 'Unavailable')}
+                </span>
+              </div>
+            ) : (
+              backendTestResult.error && (
+                <p className="text-[11px] font-mono opacity-90">{backendTestResult.error}</p>
+              )
+            )}
           </div>
         )}
       </section>

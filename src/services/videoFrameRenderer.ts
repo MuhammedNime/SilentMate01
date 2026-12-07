@@ -45,16 +45,48 @@ export interface ChapterTimelineInfo {
   blackScoreAfter: number;
 }
 
+export interface TournamentStandingRow {
+  key: string;
+  name: string;
+  points: number;
+  wins: number;
+  draws: number;
+  losses: number;
+  games: number;
+  lastDelta?: number;
+}
+
+export interface PostGameStandingsSlot {
+  chapterIndex: number;
+  totalChapters: number;
+  startSec: number;
+  endSec: number;
+  game: ParsedGame;
+  title: string;
+  roundLabel?: string;
+  result: string;
+  whiteKey: string;
+  blackKey: string;
+  whiteDelta: number;
+  blackDelta: number;
+  whiteAccuracy?: number;
+  blackAccuracy?: number;
+  standingsSnapshot: TournamentStandingRow[];
+  nextGameTitle?: string;
+}
+
 export interface ChapterTransitionSlot {
   chapterIndex: number;
   totalChapters: number;
   startSec: number;
   endSec: number;
   title: string;
+  roundLabel?: string;
   chapterNote?: string;
   game: ParsedGame;
   whiteScoreBefore: number;
   blackScoreBefore: number;
+  standingsSnapshot?: TournamentStandingRow[];
 }
 
 export interface HypotheticalStep {
@@ -99,6 +131,7 @@ export interface MoveTimingSlot {
 
 export interface StoryTimelineAnchor {
   segmentId: string;
+  chapterIndex?: number;
   phase: StoryNarrationSegment['phase'];
   title: string;
   text: string;
@@ -123,6 +156,8 @@ export interface TimelineInfo {
   initialBoardFen: string;
   chapters: ChapterTimelineInfo[];
   chapterTransitions: ChapterTransitionSlot[];
+  standingsCards: PostGameStandingsSlot[];
+  finalStandings: TournamentStandingRow[];
   moveSlots: MoveTimingSlot[];
   storyAnchors: StoryTimelineAnchor[];
   finalWhiteScore: number;
@@ -285,8 +320,28 @@ function buildHypotheticalReplayForMove(
 function scoreFromResult(result?: string): { w: number; b: number } {
   if (result === '1-0') return { w: 1, b: 0 };
   if (result === '0-1') return { w: 0, b: 1 };
-  if (result === '1/2-1/2') return { w: 0.5, b: 0.5 };
+  if (result === '1/2-1/2' || result === '½-½') return { w: 0.5, b: 0.5 };
   return { w: 0, b: 0 };
+}
+
+function normalizeTournamentPlayerKey(rawName?: string): string {
+  if (!rawName) return 'player';
+  const cleaned = rawName
+    .replace(/\([^)]*\)/g, ' ')
+    .replace(/\[[^\]]*\]/g, ' ')
+    .replace(/\b(gm|im|fm|cm|nm|wgm|wim|wfm|wcm)\b/gi, ' ')
+    .replace(/[.,\-_/]+/g, ' ')
+    .toLowerCase()
+    .trim();
+  const tokens = cleaned.split(/\s+/).filter(Boolean).sort();
+  return tokens.length > 0 ? tokens.join(' ') : 'player';
+}
+
+function formatTournamentPoints(pts: number): string {
+  const rounded = Math.round(pts * 2) / 2;
+  if (rounded === 0.5) return '½';
+  if (rounded % 1 === 0.5) return `${Math.floor(rounded)}½`;
+  return String(rounded);
 }
 
 let _cachedTlGame: ParsedGame | null = null;
@@ -317,8 +372,14 @@ export function computeTimeline(game: ParsedGame, settings: VideoSettings): Time
   const storySegments = Array.isArray(settings.storySegments) ? settings.storySegments : [];
   const introSeg = storySegments.find((s) => s.phase === 'intro' || s.startPly === 0);
   const outroSeg = storySegments.find((s) => s.phase === 'outro');
+  const standingsSegs = storySegments.filter((s) => s.phase === 'standings');
   const moveStorySegs = storySegments.filter(
-    (s) => s.phase !== 'intro' && s.phase !== 'outro' && s.startPly >= 1 && s.endPly >= s.startPly
+    (s) =>
+      s.phase !== 'intro' &&
+      s.phase !== 'outro' &&
+      s.phase !== 'standings' &&
+      s.startPly >= 1 &&
+      s.endPly >= s.startPly
   );
 
   const baseIntroDur = Math.max(0, settings.introDurationSec);
@@ -332,7 +393,6 @@ export function computeTimeline(game: ParsedGame, settings: VideoSettings): Time
     effectiveIntroDur = Math.max(effectiveIntroDur, settings.introAudioDurationSec + 0.35);
   }
   const introEnd = hookEnd + effectiveIntroDur;
-  const chapterCardDur = Math.max(0.8, Math.min(5.0, settings.chapterDurationSec ?? 2.2));
 
   const sourceItems =
     settings.playlist && settings.playlist.length > 0
@@ -348,10 +408,20 @@ export function computeTimeline(game: ParsedGame, settings: VideoSettings): Time
           },
         ];
 
+  const showStandings = sourceItems.length > 1 && settings.showTournamentStandings !== false;
+  const rawChapterDur = settings.chapterDurationSec ?? (showStandings ? 1.0 : 2.2);
+  const chapterCardDur = Math.max(0, Math.min(5.0, rawChapterDur));
+  const postGameDur = showStandings
+    ? Math.max(0.8, Math.min(6.0, settings.postGameResultDurationSec ?? 2.8))
+    : 0;
+
   const moveSlots: MoveTimingSlot[] = [];
   const chapters: ChapterTimelineInfo[] = [];
   const chapterTransitions: ChapterTransitionSlot[] = [];
+  const standingsCards: PostGameStandingsSlot[] = [];
   const storyAnchors: StoryTimelineAnchor[] = [];
+  const standingsMap = new Map<string, TournamentStandingRow>();
+  let latestStandingsSnapshot: TournamentStandingRow[] = [];
 
   if (introSeg && effectiveIntroDur > 0.05) {
     storyAnchors.push({
@@ -406,10 +476,12 @@ export function computeTimeline(game: ParsedGame, settings: VideoSettings): Time
         startSec: cursor,
         endSec: cursor + chapterCardDur,
         title: item.title || chGame.title,
+        roundLabel: item.roundLabel || chGame.headers.Round,
         chapterNote: item.chapterNote,
         game: chGame,
         whiteScoreBefore: cumWhite,
         blackScoreBefore: cumBlack,
+        standingsSnapshot: latestStandingsSnapshot.map((r) => ({ ...r })),
       });
       cursor += chapterCardDur;
     }
@@ -438,25 +510,32 @@ export function computeTimeline(game: ParsedGame, settings: VideoSettings): Time
       if (!move) continue;
       const ann = chAnnotations[move.ply];
 
-      // Dynamic Tempo multiplier
+      const isCriticalMove =
+        move.isCheck ||
+        move.isCheckmate ||
+        Boolean(move.captured) ||
+        move.classification === 'brilliant' ||
+        move.classification === 'great' ||
+        move.classification === 'blunder' ||
+        move.classification === 'missed_win' ||
+        Boolean(move.analysis?.isSacrifice) ||
+        Boolean(move.analysis?.isCriticalMoment) ||
+        Boolean(ann?.caption?.trim());
+
+      // Tournament / Dynamic Tempo multiplier
       let slotMoveDur = effectiveMoveDuration;
-      if (settings.dynamicTempoEnabled) {
-        const isCritical =
-          move.isCheck ||
-          move.isCheckmate ||
-          Boolean(move.captured) ||
-          move.classification === 'brilliant' ||
-          move.classification === 'great' ||
-          move.classification === 'blunder' ||
-          move.classification === 'missed_win' ||
-          Boolean(move.analysis?.isSacrifice) ||
-          Boolean(move.analysis?.isCriticalMoment) ||
-          Boolean(ann?.caption?.trim());
-        const isOpeningQuiet = move.ply <= 10 && !isCritical;
+      if (settings.tournamentPacingMode === 'fast_opening') {
+        if (move.ply <= 14 && !isCriticalMove) {
+          slotMoveDur = Math.max(0.24, effectiveMoveDuration * 0.52);
+        } else if (isCriticalMove) {
+          slotMoveDur = Math.max(0.32, effectiveMoveDuration * 1.38);
+        }
+      } else if (settings.dynamicTempoEnabled) {
+        const isOpeningQuiet = move.ply <= 10 && !isCriticalMove;
         if (isOpeningQuiet) {
           const openMult = Math.max(0.45, Math.min(1.2, settings.tempoOpeningMult ?? 0.75));
           slotMoveDur = Math.max(0.28, effectiveMoveDuration * openMult);
-        } else if (isCritical) {
+        } else if (isCriticalMove) {
           const critMult = Math.max(1.0, Math.min(2.8, settings.tempoCriticalMult ?? 1.55));
           slotMoveDur = Math.max(0.32, effectiveMoveDuration * critMult);
         }
@@ -496,11 +575,13 @@ export function computeTimeline(game: ParsedGame, settings: VideoSettings): Time
         ? hypotheticalDraft.steps.length * hypotheticalDraft.stepSec + 0.25
         : 0;
 
-      const coveredByStoryAudio =
-        c === 0 &&
-        moveStorySegs.some(
-          (s) => Boolean(s.audioBase64) && move.ply >= s.startPly && move.ply <= s.endPly
-        );
+      const coveredByStoryAudio = moveStorySegs.some(
+        (s) =>
+          (s.chapterIndex ?? 0) === c &&
+          Boolean(s.audioBase64) &&
+          move.ply >= s.startPly &&
+          move.ply <= s.endPly
+      );
       if (c === 0 && settings.voiceoverEnabled && !coveredByStoryAudio && settings.voiceoverClips?.[move.ply]) {
         const clipDur = settings.voiceoverClipDurations?.[move.ply] ?? 1.9;
         const neededExtra = clipDur + 0.28 - (slotMoveDur + (ghostDurationSec > 0 ? 0.14 + ghostDurationSec : 0));
@@ -525,9 +606,10 @@ export function computeTimeline(game: ParsedGame, settings: VideoSettings): Time
       });
     }
 
-    // Lock exact story segment audio durations onto matching chapter-0 moves so audio & board stay synchronized
-    if (c === 0 && drafts.length > 0 && moveStorySegs.length > 0) {
-      for (const seg of moveStorySegs) {
+    // Lock exact story segment audio durations onto matching chapter moves so audio & board stay synchronized across ALL tournament games
+    const chapterStorySegs = moveStorySegs.filter((s) => (s.chapterIndex ?? 0) === c);
+    if (drafts.length > 0 && chapterStorySegs.length > 0) {
+      for (const seg of chapterStorySegs) {
         if (!settings.voiceoverEnabled || !seg.audioDurationSec || seg.audioDurationSec <= 0) continue;
         const matching = drafts.filter(
           (d) => d.move.ply >= seg.startPly && d.move.ply <= seg.endPly
@@ -607,15 +689,16 @@ export function computeTimeline(game: ParsedGame, settings: VideoSettings): Time
       cursor = endSec;
     }
 
-    if (c === 0 && moveStorySegs.length > 0) {
-      const ch0Slots = moveSlots.slice(chapterSlotsStartIdx);
-      for (const seg of moveStorySegs) {
-        const segSlots = ch0Slots.filter((sl) => sl.ply >= seg.startPly && sl.ply <= seg.endPly);
+    if (chapterStorySegs.length > 0) {
+      const chSlots = moveSlots.slice(chapterSlotsStartIdx);
+      for (const seg of chapterStorySegs) {
+        const segSlots = chSlots.filter((sl) => sl.ply >= seg.startPly && sl.ply <= seg.endPly);
         if (segSlots.length === 0) continue;
         const firstSlot = segSlots[0];
         const lastSlot = segSlots[segSlots.length - 1];
         storyAnchors.push({
           segmentId: seg.id,
+          chapterIndex: c,
           phase: seg.phase,
           title: seg.title,
           text: seg.text,
@@ -632,6 +715,75 @@ export function computeTimeline(game: ParsedGame, settings: VideoSettings): Time
     const resPts = scoreFromResult(chGame.result);
     const whiteScoreAfter = cumWhite + resPts.w;
     const blackScoreAfter = cumBlack + resPts.b;
+
+    const chWhiteName = (chGame.headers.White || 'White').trim();
+    const chBlackName = (chGame.headers.Black || 'Black').trim();
+    const whiteKey = normalizeTournamentPlayerKey(chWhiteName);
+    const blackKey = normalizeTournamentPlayerKey(chBlackName);
+    const isFinishedGame = chGame.result === '1-0' || chGame.result === '0-1' || chGame.result === '1/2-1/2' || chGame.result === '½-½';
+
+    const wRow = standingsMap.get(whiteKey) || {
+      key: whiteKey,
+      name: chWhiteName,
+      points: 0,
+      wins: 0,
+      draws: 0,
+      losses: 0,
+      games: 0,
+    };
+    if (chWhiteName.length > wRow.name.length && !chWhiteName.includes(',')) {
+      wRow.name = chWhiteName;
+    }
+    wRow.games += 1;
+    if (isFinishedGame) {
+      wRow.points += resPts.w;
+      if (resPts.w === 1) wRow.wins += 1;
+      else if (resPts.w === 0.5) wRow.draws += 1;
+      else wRow.losses += 1;
+    }
+    standingsMap.set(whiteKey, wRow);
+
+    if (blackKey !== whiteKey) {
+      const bRow = standingsMap.get(blackKey) || {
+        key: blackKey,
+        name: chBlackName,
+        points: 0,
+        wins: 0,
+        draws: 0,
+        losses: 0,
+        games: 0,
+      };
+      if (chBlackName.length > bRow.name.length && !chBlackName.includes(',')) {
+        bRow.name = chBlackName;
+      }
+      bRow.games += 1;
+      if (isFinishedGame) {
+        bRow.points += resPts.b;
+        if (resPts.b === 1) bRow.wins += 1;
+        else if (resPts.b === 0.5) bRow.draws += 1;
+        else bRow.losses += 1;
+      }
+      standingsMap.set(blackKey, bRow);
+    }
+
+    latestStandingsSnapshot = Array.from(standingsMap.values())
+      .map((row) => ({
+        ...row,
+        lastDelta:
+          !isFinishedGame
+            ? undefined
+            : row.key === whiteKey
+            ? resPts.w
+            : row.key === blackKey
+            ? resPts.b
+            : undefined,
+      }))
+      .sort((a, b) => {
+        if (b.points !== a.points) return b.points - a.points;
+        if (b.wins !== a.wins) return b.wins - a.wins;
+        if (a.games !== b.games) return a.games - b.games;
+        return a.name.localeCompare(b.name);
+      });
 
     chapters.push({
       chapterIndex: c,
@@ -650,6 +802,59 @@ export function computeTimeline(game: ParsedGame, settings: VideoSettings): Time
       whiteScoreAfter,
       blackScoreAfter,
     });
+
+    const standingsSeg = standingsSegs.find((s) => (s.chapterIndex ?? 0) === c);
+    const effectivePostGameDur =
+      postGameDur > 0
+        ? Math.max(
+            postGameDur,
+            settings.voiceoverEnabled && standingsSeg?.audioDurationSec
+              ? standingsSeg.audioDurationSec + 0.35
+              : 0
+          )
+        : 0;
+
+    if (effectivePostGameDur > 0) {
+      const chHasAnalyzed = chGame.moves.some((m) => Boolean(m.analysis));
+      const chSummary = chHasAnalyzed ? computeGameAnalysisSummary(chGame) : null;
+      const nextItem = sourceItems[c + 1];
+      const stStartSec = cursor;
+      const stEndSec = cursor + effectivePostGameDur;
+      standingsCards.push({
+        chapterIndex: c,
+        totalChapters: sourceItems.length,
+        startSec: stStartSec,
+        endSec: stEndSec,
+        game: chGame,
+        title: item.title || chGame.title,
+        roundLabel: item.roundLabel || chGame.headers.Round,
+        result: chGame.result || '*',
+        whiteKey,
+        blackKey,
+        whiteDelta: isFinishedGame ? resPts.w : 0,
+        blackDelta: isFinishedGame ? resPts.b : 0,
+        whiteAccuracy: chSummary?.white.accuracy,
+        blackAccuracy: chSummary?.black.accuracy,
+        standingsSnapshot: latestStandingsSnapshot.map((r) => ({ ...r })),
+        nextGameTitle: nextItem ? nextItem.title || nextItem.game.title : undefined,
+      });
+      if (standingsSeg && standingsSeg.text.trim()) {
+        storyAnchors.push({
+          segmentId: standingsSeg.id,
+          chapterIndex: c,
+          phase: 'standings',
+          title: standingsSeg.title,
+          text: standingsSeg.text,
+          startPly: standingsSeg.startPly,
+          endPly: standingsSeg.endPly,
+          startSec: stStartSec,
+          endSec: stEndSec,
+          audioBase64: standingsSeg.audioBase64,
+          audioDurationSec: standingsSeg.audioDurationSec,
+        });
+      }
+      cursor = stEndSec;
+    }
 
     cumWhite = whiteScoreAfter;
     cumBlack = blackScoreAfter;
@@ -702,6 +907,8 @@ export function computeTimeline(game: ParsedGame, settings: VideoSettings): Time
     initialBoardFen: firstCh?.initialBoardFen ?? game.initialFen,
     chapters,
     chapterTransitions,
+    standingsCards,
+    finalStandings: latestStandingsSnapshot.map((r) => ({ ...r, lastDelta: undefined })),
     moveSlots,
     storyAnchors,
     finalWhiteScore: cumWhite,
@@ -1970,10 +2177,10 @@ function renderChapterTransitionSlate(
   accent: string,
   scale: number
 ) {
-  const dur = Math.max(0.4, tr.endSec - tr.startSec);
+  const dur = Math.max(0.35, tr.endSec - tr.startSec);
   const local = timeSec - tr.startSec;
   const alpha =
-    local < 0.25 ? local / 0.25 : local > dur - 0.25 ? (dur - local) / 0.25 : 1;
+    local < 0.2 ? local / 0.2 : local > dur - 0.2 ? (dur - local) / 0.2 : 1;
 
   ctx.save();
   ctx.globalAlpha = Math.max(0, Math.min(1, alpha));
@@ -1996,10 +2203,25 @@ function renderChapterTransitionSlate(
   ctx.textBaseline = 'middle';
   ctx.fillStyle = accent;
   ctx.font = `800 ${Math.round(13 * scale)}px "JetBrains Mono", monospace`;
-  ctx.fillText(`GAME ${tr.chapterIndex + 1} OF ${tr.totalChapters}`, width / 2, cy + Math.round(34 * scale));
+  const roundBadge = tr.roundLabel && tr.roundLabel !== '?' ? ` · ROUND ${tr.roundLabel}` : '';
+  ctx.fillText(
+    `NEXT GAME · ${tr.chapterIndex + 1} / ${tr.totalChapters}${roundBadge}`,
+    width / 2,
+    cy + Math.round(34 * scale)
+  );
 
-  // Cumulative Score Pill
-  const scorePillW = Math.round(230 * scale);
+  // Leader / Series Score Pill (player-accurate when available)
+  const snap = tr.standingsSnapshot || [];
+  let scoreText = `SERIES SCORE: ${tr.whiteScoreBefore} – ${tr.blackScoreBefore}`;
+  if (snap.length === 2) {
+    scoreText = `${snap[0].name.split(',')[0].slice(0, 16)} ${formatTournamentPoints(snap[0].points)} – ${formatTournamentPoints(snap[1].points)} ${snap[1].name.split(',')[0].slice(0, 16)}`;
+  } else if (snap.length > 2) {
+    const leader = snap[0];
+    scoreText = `LEADER: ${leader.name.slice(0, 22)} (${formatTournamentPoints(leader.points)} PTS)`;
+  }
+
+  ctx.font = `700 ${Math.round(12 * scale)}px "JetBrains Mono", monospace`;
+  const scorePillW = Math.min(cardW - 36 * scale, Math.max(Math.round(230 * scale), ctx.measureText(scoreText).width + 32 * scale));
   const scorePillH = Math.round(30 * scale);
   ctx.fillStyle = 'rgba(212, 168, 83, 0.14)';
   ctx.strokeStyle = 'rgba(212, 168, 83, 0.45)';
@@ -2009,12 +2231,7 @@ function renderChapterTransitionSlate(
   ctx.stroke();
 
   ctx.fillStyle = '#FDE68A';
-  ctx.font = `700 ${Math.round(12.5 * scale)}px "JetBrains Mono", monospace`;
-  ctx.fillText(
-    `SERIES SCORE: ${tr.whiteScoreBefore}  –  ${tr.blackScoreBefore}`,
-    width / 2,
-    cy + Math.round(67 * scale)
-  );
+  ctx.fillText(scoreText, width / 2, cy + Math.round(67 * scale));
 
   // Title
   ctx.fillStyle = '#FFFFFF';
@@ -2037,6 +2254,364 @@ function renderChapterTransitionSlate(
     width / 2,
     cy + Math.round(190 * scale)
   );
+  ctx.restore();
+}
+
+export function getCachedPlayerPortraitImg(name?: string): HTMLImageElement | null {
+  if (!name) return null;
+  const hit = findLocalPlayerPortrait(name);
+  if (!hit?.imageUrl) return null;
+  const cached = imageCache.get(hit.imageUrl);
+  return cached && cached.complete && cached.naturalWidth > 0 ? cached : null;
+}
+
+function drawCircularPortrait(
+  ctx: CanvasRenderingContext2D,
+  img: HTMLImageElement | null,
+  cx: number,
+  cy: number,
+  r: number,
+  borderColor: string,
+  fallbackInitial?: string
+) {
+  ctx.save();
+  ctx.beginPath();
+  ctx.arc(cx, cy, r, 0, Math.PI * 2);
+  ctx.fillStyle = 'rgba(255, 255, 255, 0.08)';
+  ctx.fill();
+  if (img) {
+    ctx.save();
+    ctx.clip();
+    ctx.drawImage(img, cx - r, cy - r, r * 2, r * 2);
+    ctx.restore();
+  } else if (fallbackInitial) {
+    ctx.textAlign = 'center';
+    ctx.textBaseline = 'middle';
+    ctx.fillStyle = '#E5E7EB';
+    ctx.font = `800 ${Math.max(9, Math.round(r * 0.9))}px "Outfit", sans-serif`;
+    ctx.fillText(fallbackInitial.slice(0, 1).toUpperCase(), cx, cy + 0.5);
+  }
+  ctx.beginPath();
+  ctx.arc(cx, cy, r, 0, Math.PI * 2);
+  ctx.strokeStyle = borderColor;
+  ctx.lineWidth = Math.max(1.2, r * 0.11);
+  ctx.stroke();
+  ctx.restore();
+}
+
+function renderPostGameStandingsCard(
+  ctx: CanvasRenderingContext2D,
+  width: number,
+  height: number,
+  card: PostGameStandingsSlot,
+  settings: VideoSettings,
+  timeSec: number,
+  accent: string,
+  scale: number,
+  standingsNarrationText?: string
+) {
+  const dur = Math.max(0.5, card.endSec - card.startSec);
+  const local = Math.max(0, timeSec - card.startSec);
+  const progress = Math.min(1, local / dur);
+  const fadeSpan = Math.min(0.24, dur * 0.18);
+  const alpha =
+    local < fadeSpan ? local / fadeSpan : local > dur - fadeSpan ? (dur - local) / fadeSpan : 1;
+
+  const isVertical = settings.aspectRatio === '9:16';
+  const rows = card.standingsSnapshot;
+  const mode = settings.tournamentStandingsMode || 'auto';
+  const useDuelLayout = mode === 'match_duel' || (mode === 'auto' && rows.length <= 2);
+  const maxLeaderboardRows = isVertical ? 6 : 5;
+  const shownRows = rows.slice(0, maxLeaderboardRows);
+
+  const wName = settings.guessTheEloMode ? 'White Player' : (card.game.headers.White || 'White');
+  const bName = settings.guessTheEloMode ? 'Black Player' : (card.game.headers.Black || 'Black');
+  const outcomeText =
+    card.result === '1-0'
+      ? `${wName.slice(0, 22)} Wins`
+      : card.result === '0-1'
+      ? `${bName.slice(0, 22)} Wins`
+      : card.result === '1/2-1/2' || card.result === '½-½'
+      ? 'Game Drawn'
+      : 'Game Complete';
+  const resBadge =
+    card.result === '1-0'
+      ? '1 – 0'
+      : card.result === '0-1'
+      ? '0 – 1'
+      : card.result === '1/2-1/2' || card.result === '½-½'
+      ? '½ – ½'
+      : card.result || '*';
+  const resColor =
+    card.result === '1-0'
+      ? '#34D399'
+      : card.result === '0-1'
+      ? '#38BDF8'
+      : card.result === '1/2-1/2' || card.result === '½-½'
+      ? '#FBBF24'
+      : accent;
+
+  ctx.save();
+  ctx.globalAlpha = Math.max(0, Math.min(1, alpha));
+  ctx.fillStyle = 'rgba(7, 9, 14, 0.84)';
+  ctx.fillRect(0, 0, width, height);
+
+  const cardW = Math.min(width * 0.9, (isVertical ? 560 : 680) * scale);
+  const headerH = Math.round(138 * scale);
+  const bodyH = useDuelLayout
+    ? Math.round(138 * scale)
+    : Math.round((46 + Math.max(1, shownRows.length) * 34) * scale);
+  const footerH = Math.round(52 * scale);
+  const cardH = Math.min(height * 0.88, headerH + bodyH + footerH);
+  const cx = (width - cardW) / 2;
+  const cy = (height - cardH) / 2;
+
+  ctx.fillStyle = 'rgba(13, 17, 25, 0.96)';
+  ctx.strokeStyle = accent;
+  ctx.lineWidth = Math.max(1.8, 2.2 * scale);
+  drawRoundedRect(ctx, cx, cy, cardW, cardH, 16 * scale);
+  ctx.fill();
+  ctx.stroke();
+
+  // Top gold/accent hairline
+  ctx.fillStyle = resColor;
+  drawRoundedRect(ctx, cx + 28 * scale, cy, cardW - 56 * scale, 4 * scale, 2 * scale);
+  ctx.fill();
+
+  // Eyebrow + Result badge
+  const roundSuffix = card.roundLabel && card.roundLabel !== '?' ? ` · ROUND ${card.roundLabel}` : '';
+  ctx.textAlign = 'center';
+  ctx.textBaseline = 'middle';
+  ctx.fillStyle = accent;
+  ctx.font = `800 ${Math.round(12 * scale)}px "JetBrains Mono", monospace`;
+  ctx.fillText(
+    `GAME ${card.chapterIndex + 1} / ${card.totalChapters} RESULT${roundSuffix}`,
+    width / 2,
+    cy + Math.round(28 * scale)
+  );
+
+  // Outcome Headline
+  ctx.fillStyle = '#FFFFFF';
+  ctx.font = `900 ${Math.round((isVertical ? 23 : 26) * scale)}px "IBM Plex Sans Arabic", "Outfit", sans-serif`;
+  ctx.fillText(outcomeText, width / 2, cy + Math.round(62 * scale));
+
+  // Matchup + Result Pill + Optional Accuracy
+  const pillW = Math.round(86 * scale);
+  const pillH = Math.round(26 * scale);
+  const pillX = (width - pillW) / 2;
+  const pillY = cy + Math.round(84 * scale);
+  ctx.fillStyle = 'rgba(255, 255, 255, 0.08)';
+  ctx.strokeStyle = resColor;
+  ctx.lineWidth = 1.4;
+  drawRoundedRect(ctx, pillX, pillY, pillW, pillH, pillH / 2);
+  ctx.fill();
+  ctx.stroke();
+  ctx.fillStyle = resColor;
+  ctx.font = `800 ${Math.round(13.5 * scale)}px "JetBrains Mono", monospace`;
+  ctx.fillText(resBadge, width / 2, pillY + pillH / 2 + 0.5);
+
+  const wDeltaLabel = card.whiteDelta > 0 ? `+${formatTournamentPoints(card.whiteDelta)}` : '';
+  const bDeltaLabel = card.blackDelta > 0 ? `+${formatTournamentPoints(card.blackDelta)}` : '';
+  ctx.font = `600 ${Math.round(12.5 * scale)}px "Plus Jakarta Sans", sans-serif`;
+  ctx.fillStyle = '#E5E7EB';
+  ctx.textAlign = 'right';
+  ctx.fillText(
+    `${wName.slice(0, 17)}${wDeltaLabel ? ` (${wDeltaLabel})` : ''}`,
+    pillX - Math.round(12 * scale),
+    pillY + pillH / 2
+  );
+  ctx.textAlign = 'left';
+  ctx.fillText(
+    `${bName.slice(0, 17)}${bDeltaLabel ? ` (${bDeltaLabel})` : ''}`,
+    pillX + pillW + Math.round(12 * scale),
+    pillY + pillH / 2
+  );
+
+  if (card.whiteAccuracy !== undefined && card.blackAccuracy !== undefined) {
+    ctx.textAlign = 'center';
+    ctx.fillStyle = '#9CA3AF';
+    ctx.font = `600 ${Math.round(11 * scale)}px "JetBrains Mono", monospace`;
+    ctx.fillText(
+      `ACCURACY: ${card.whiteAccuracy}% vs ${card.blackAccuracy}% · ${card.game.moves.length} PLIES`,
+      width / 2,
+      cy + Math.round(124 * scale)
+    );
+  } else {
+    ctx.textAlign = 'center';
+    ctx.fillStyle = '#9CA3AF';
+    ctx.font = `500 ${Math.round(11 * scale)}px "JetBrains Mono", monospace`;
+    ctx.fillText(
+      `${card.game.eco} · ${card.game.openingName}`.slice(0, 50),
+      width / 2,
+      cy + Math.round(124 * scale)
+    );
+  }
+
+  // Standings Panel
+  const boxX = cx + Math.round(20 * scale);
+  const boxW = cardW - Math.round(40 * scale);
+  const boxY = cy + headerH;
+  const boxH = Math.max(80 * scale, cardH - headerH - footerH - Math.round(6 * scale));
+
+  ctx.fillStyle = 'rgba(255, 255, 255, 0.04)';
+  ctx.strokeStyle = 'rgba(255, 255, 255, 0.1)';
+  ctx.lineWidth = 1;
+  drawRoundedRect(ctx, boxX, boxY, boxW, boxH, 12 * scale);
+  ctx.fill();
+  ctx.stroke();
+
+  if (useDuelLayout && rows.length >= 2) {
+    const p1 = rows[0];
+    const p2 = rows[1];
+    const tied = p1.points === p2.points;
+
+    ctx.textAlign = 'center';
+    ctx.fillStyle = accent;
+    ctx.font = `700 ${Math.round(11 * scale)}px "JetBrains Mono", monospace`;
+    ctx.fillText(
+      card.nextGameTitle ? 'LIVE MATCH STANDINGS' : 'FINAL MATCH STANDINGS',
+      width / 2,
+      boxY + Math.round(20 * scale)
+    );
+
+    const colOffset = boxW * 0.28;
+    const scoreY = boxY + boxH * 0.58;
+    const drawDuelSide = (row: TournamentStandingRow, sx: number, isLeader: boolean) => {
+      const avImg = settings.guessTheEloMode ? null : getCachedPlayerPortraitImg(row.name);
+      drawCircularPortrait(
+        ctx,
+        avImg,
+        sx,
+        scoreY - Math.round(42 * scale),
+        Math.round(16 * scale),
+        isLeader ? accent : 'rgba(255, 255, 255, 0.25)',
+        row.name
+      );
+
+      ctx.textAlign = 'center';
+      ctx.fillStyle = isLeader ? '#FDE68A' : '#F3F4F6';
+      ctx.font = `800 ${Math.round(14.5 * scale)}px "IBM Plex Sans Arabic", "Outfit", sans-serif`;
+      ctx.fillText(`${isLeader && !tied ? '★ ' : ''}${row.name.slice(0, 18)}`, sx, scoreY - Math.round(16 * scale));
+
+      ctx.fillStyle = isLeader ? accent : '#D1D5DB';
+      ctx.font = `900 ${Math.round(30 * scale)}px "JetBrains Mono", monospace`;
+      ctx.fillText(formatTournamentPoints(row.points), sx, scoreY + Math.round(14 * scale));
+
+      ctx.fillStyle = '#9CA3AF';
+      ctx.font = `600 ${Math.round(10.5 * scale)}px "JetBrains Mono", monospace`;
+      ctx.fillText(`${row.wins}W · ${row.draws}D · ${row.losses}L`, sx, scoreY + Math.round(38 * scale));
+    };
+
+    drawDuelSide(p1, width / 2 - colOffset, !tied && p1.points > p2.points);
+    drawDuelSide(p2, width / 2 + colOffset, !tied && p2.points > p1.points);
+
+    ctx.textAlign = 'center';
+    ctx.fillStyle = 'rgba(255, 255, 255, 0.35)';
+    ctx.font = `800 ${Math.round(24 * scale)}px "JetBrains Mono", monospace`;
+    ctx.fillText('–', width / 2, scoreY + Math.round(14 * scale));
+  } else {
+    ctx.textAlign = 'left';
+    ctx.fillStyle = accent;
+    ctx.font = `700 ${Math.round(11 * scale)}px "JetBrains Mono", monospace`;
+    ctx.fillText(
+      card.nextGameTitle ? 'TOURNAMENT STANDINGS' : 'FINAL TOURNAMENT STANDINGS',
+      boxX + Math.round(14 * scale),
+      boxY + Math.round(20 * scale)
+    );
+    ctx.textAlign = 'right';
+    ctx.fillStyle = '#9CA3AF';
+    ctx.fillText('W-D-L   PTS', boxX + boxW - Math.round(14 * scale), boxY + Math.round(20 * scale));
+
+    const rowStart = boxY + Math.round(36 * scale);
+    const rowH = Math.min(34 * scale, (boxH - Math.round(42 * scale)) / Math.max(1, shownRows.length));
+    shownRows.forEach((row, idx) => {
+      const ry = rowStart + idx * rowH + rowH / 2;
+      if (idx === 0) {
+        ctx.fillStyle = 'rgba(212, 168, 83, 0.14)';
+        drawRoundedRect(ctx, boxX + Math.round(8 * scale), ry - rowH * 0.42, boxW - Math.round(16 * scale), rowH * 0.84, 6 * scale);
+        ctx.fill();
+      }
+      ctx.textAlign = 'left';
+      ctx.fillStyle = idx === 0 ? '#FDE68A' : idx === 1 ? '#E5E7EB' : '#9CA3AF';
+      ctx.font = `800 ${Math.round(12 * scale)}px "JetBrains Mono", monospace`;
+      ctx.fillText(`#${idx + 1}`, boxX + Math.round(14 * scale), ry);
+
+      const rowAv = settings.guessTheEloMode ? null : getCachedPlayerPortraitImg(row.name);
+      const avX = boxX + Math.round(52 * scale);
+      drawCircularPortrait(
+        ctx,
+        rowAv,
+        avX,
+        ry,
+        Math.round(10 * scale),
+        idx === 0 ? accent : 'rgba(255, 255, 255, 0.22)',
+        row.name
+      );
+
+      ctx.fillStyle = idx === 0 ? '#FFFFFF' : '#E5E7EB';
+      ctx.font = `700 ${Math.round(13 * scale)}px "IBM Plex Sans Arabic", "Plus Jakarta Sans", sans-serif`;
+      const deltaBadge =
+        row.lastDelta && row.lastDelta > 0
+          ? ` (+${formatTournamentPoints(row.lastDelta)})`
+          : '';
+      ctx.fillText(`${row.name.slice(0, isVertical ? 16 : 22)}${deltaBadge}`, boxX + Math.round(70 * scale), ry);
+
+      ctx.textAlign = 'right';
+      ctx.fillStyle = '#9CA3AF';
+      ctx.font = `600 ${Math.round(11.5 * scale)}px "JetBrains Mono", monospace`;
+      ctx.fillText(
+        `${row.wins}-${row.draws}-${row.losses}`,
+        boxX + boxW - Math.round(64 * scale),
+        ry
+      );
+      ctx.fillStyle = idx === 0 ? accent : '#FFFFFF';
+      ctx.font = `800 ${Math.round(13.5 * scale)}px "JetBrains Mono", monospace`;
+      ctx.fillText(formatTournamentPoints(row.points), boxX + boxW - Math.round(14 * scale), ry);
+    });
+  }
+
+  // Footer next game + progress bar
+  const footY = cy + cardH - Math.round(28 * scale);
+  ctx.textAlign = 'center';
+  ctx.fillStyle = '#D1D5DB';
+  ctx.font = `700 ${Math.round(11.5 * scale)}px "IBM Plex Sans Arabic", "JetBrains Mono", sans-serif`;
+  const footerLabel = card.nextGameTitle
+    ? `CONTINUING → GAME ${card.chapterIndex + 2}: ${card.nextGameTitle.slice(0, 34)}`
+    : `🏆 TOURNAMENT COMPLETE · ${rows[0]?.name ? `${rows[0].name.slice(0, 24)} LEADS` : 'FINAL RESULTS'}`;
+  ctx.fillText(footerLabel, width / 2, footY);
+
+  const pbW = cardW - Math.round(64 * scale);
+  const pbH = Math.round(4 * scale);
+  const pbX = (width - pbW) / 2;
+  const pbY = cy + cardH - Math.round(12 * scale);
+  ctx.fillStyle = 'rgba(255, 255, 255, 0.12)';
+  drawRoundedRect(ctx, pbX, pbY, pbW, pbH, pbH / 2);
+  ctx.fill();
+  ctx.fillStyle = accent;
+  drawRoundedRect(ctx, pbX, pbY, Math.max(pbH, pbW * progress), pbH, pbH / 2);
+  ctx.fill();
+
+  // Optional narrated AI commentary caption below Standings Card
+  if (standingsNarrationText && standingsNarrationText.trim()) {
+    const capText = standingsNarrationText.trim().slice(0, 120);
+    const capY = Math.min(height - Math.round(30 * scale), cy + cardH + Math.round(24 * scale));
+    const capW = Math.min(width * 0.88, 660 * scale);
+    const capH = Math.round(32 * scale);
+    const capX = (width - capW) / 2;
+    ctx.fillStyle = 'rgba(11, 13, 17, 0.9)';
+    ctx.strokeStyle = 'rgba(212, 168, 83, 0.45)';
+    ctx.lineWidth = 1;
+    drawRoundedRect(ctx, capX, capY - capH / 2, capW, capH, 10 * scale);
+    ctx.fill();
+    ctx.stroke();
+    ctx.textAlign = 'center';
+    ctx.textBaseline = 'middle';
+    ctx.direction = hasArabicChars(capText) ? 'rtl' : 'ltr';
+    ctx.fillStyle = '#FDE68A';
+    ctx.font = `600 ${Math.round(11.5 * scale)}px "IBM Plex Sans Arabic", "Plus Jakarta Sans", sans-serif`;
+    ctx.fillText(capText, width / 2, capY);
+  }
+
   ctx.restore();
 }
 
@@ -2551,6 +3126,11 @@ export function renderVideoFrame(
     !inViralHook && !inIntro && !inOutro && !inEndScreen
       ? timeline.chapterTransitions.find((tr) => timeSec >= tr.startSec && timeSec < tr.endSec) || null
       : null;
+  const activeStandingsCard =
+    !inViralHook && !inIntro && !inOutro && !inEndScreen && !activeTransition
+      ? timeline.standingsCards.find((sc) => timeSec >= sc.startSec && timeSec < sc.endSec) || null
+      : null;
+  const inChapterBreak = Boolean(activeTransition || activeStandingsCard);
 
   let activeMoveIndex = -1;
   let activeSlot: MoveTimingSlot | null = null;
@@ -2564,7 +3144,7 @@ export function renderVideoFrame(
   let activeHypStepIdx = -1;
   let hypStepLocalT = 0;
 
-  if (!inViralHook && !inIntro && !inOutro && !inEndScreen && !activeTransition && timeline.moveSlots.length > 0) {
+  if (!inViralHook && !inIntro && !inOutro && !inEndScreen && !inChapterBreak && timeline.moveSlots.length > 0) {
     for (let i = 0; i < timeline.moveSlots.length; i++) {
       const s = timeline.moveSlots[i];
       if (timeSec >= s.startSec && timeSec < s.endSec) {
@@ -2616,6 +3196,8 @@ export function renderVideoFrame(
 
   const activeChapterIdx = activeTransition
     ? activeTransition.chapterIndex
+    : activeStandingsCard
+    ? activeStandingsCard.chapterIndex
     : activeSlot
     ? activeSlot.chapterIndex
     : inOutro && timeline.chapters.length > 0
@@ -2628,9 +3210,9 @@ export function renderVideoFrame(
   const chapterAnnotations = activeChapter?.annotations || settings.moveAnnotations || {};
 
   const easedT = easePieceMotion(moveLocalT, settings.pieceMotionStyle ?? tpl.pieceMotionStyle ?? 'smooth');
-  const activeMove = !activeTransition && activeMoveIndex >= 0 ? activeGame.moves[activeMoveIndex] : null;
+  const activeMove = !inChapterBreak && activeMoveIndex >= 0 ? activeGame.moves[activeMoveIndex] : null;
   const prevClipMove =
-    !activeTransition && activeMoveIndex > chapterClipStart ? activeGame.moves[activeMoveIndex - 1] : null;
+    !inChapterBreak && activeMoveIndex > chapterClipStart ? activeGame.moves[activeMoveIndex - 1] : null;
 
   // Displayed telemetry hides upcoming puzzle solution until puzzle freeze ends
   const visibleMove = inPuzzleFreeze ? prevClipMove : activeMove;
@@ -2644,9 +3226,18 @@ export function renderVideoFrame(
     ? chapterAnnotations[visibleMove.ply]
     : undefined;
 
+  const chapterEndFen =
+    activeChapter && activeChapter.clipEndIdx >= 0
+      ? activeGame.moves[activeChapter.clipEndIdx]?.afterFen ||
+        activeGame.moves[activeGame.moves.length - 1]?.afterFen ||
+        chapterInitFen
+      : chapterInitFen;
+
   const currentBoardFen =
     inViralHook || inIntro || activeTransition
       ? chapterInitFen
+      : activeStandingsCard
+      ? chapterEndFen
       : inPuzzleFreeze
       ? activeMove?.beforeFen || chapterInitFen
       : activeMove
@@ -2749,7 +3340,7 @@ export function renderVideoFrame(
     !inViralHook &&
     !inIntro &&
     !inOutro &&
-    !activeTransition &&
+    !inChapterBreak &&
     !inPuzzleFreeze
   ) {
     const glideDur = activeSlot.glideEndSec - activeSlot.moveBeginSec;
@@ -2785,6 +3376,49 @@ export function renderVideoFrame(
       ctx.font = `700 ${Math.round(14 * scale)}px "IBM Plex Sans Arabic", "Outfit", sans-serif`;
       ctx.fillStyle = 'rgba(255, 255, 255, 0.78)';
       ctx.fillText(wm, width - Math.round(28 * scale), Math.round(30 * scale));
+    }
+
+    // Persistent Live Tournament Scoreboard Pill HUD
+    if (
+      isMultiGame &&
+      settings.showLiveTournamentHud !== false &&
+      !inViralHook &&
+      !inIntro &&
+      !inOutro &&
+      !inEndScreen &&
+      !inChapterBreak
+    ) {
+      const prevSnapshot =
+        activeChapterIdx > 0 ? timeline.standingsCards[activeChapterIdx - 1]?.standingsSnapshot : undefined;
+      let hudText = `LIVE TOURNAMENT · GAME ${activeChapterIdx + 1}/${timeline.chapters.length}`;
+      if (prevSnapshot && prevSnapshot.length >= 2) {
+        const p1 = prevSnapshot[0];
+        const p2 = prevSnapshot[1];
+        if (prevSnapshot.length === 2 || settings.tournamentStandingsMode === 'match_duel') {
+          hudText = `★ ${p1.name.split(',')[0].slice(0, 12)} ${formatTournamentPoints(p1.points)} – ${formatTournamentPoints(p2.points)} ${p2.name.split(',')[0].slice(0, 12)} · R${activeChapterIdx + 1}`;
+        } else {
+          hudText = `🏆 ${p1.name.split(',')[0].slice(0, 14)} ${formatTournamentPoints(p1.points)} pts · #2 ${p2.name.split(',')[0].slice(0, 11)} ${formatTournamentPoints(p2.points)}`;
+        }
+      }
+      ctx.direction = 'ltr';
+      ctx.font = `700 ${Math.round(11 * scale)}px "JetBrains Mono", "Plus Jakarta Sans", sans-serif`;
+      const tw = ctx.measureText(hudText).width;
+      const hudW = Math.min(width * 0.78, tw + Math.round(26 * scale));
+      const hudH = Math.round(22 * scale);
+      const hudX = (width - hudW) / 2;
+      const hudY = (isVertical ? Math.round(52 * scale) : Math.round(30 * scale)) - hudH / 2;
+
+      ctx.fillStyle = 'rgba(13, 17, 25, 0.86)';
+      ctx.strokeStyle = 'rgba(212, 168, 83, 0.55)';
+      ctx.lineWidth = 1;
+      drawRoundedRect(ctx, hudX, hudY, hudW, hudH, hudH / 2);
+      ctx.fill();
+      ctx.stroke();
+
+      ctx.textAlign = 'center';
+      ctx.textBaseline = 'middle';
+      ctx.fillStyle = '#FDE68A';
+      ctx.fillText(hudText, width / 2, hudY + hudH / 2 + 0.5, hudW - Math.round(14 * scale));
     }
     ctx.restore();
   } else {
@@ -2852,7 +3486,7 @@ export function renderVideoFrame(
     !inViralHook &&
     !inIntro &&
     !inOutro &&
-    !activeTransition &&
+    !inChapterBreak &&
     !inPuzzleFreeze &&
     !inGhostReplay &&
     desiredZoom > 1.02 &&
@@ -2922,7 +3556,7 @@ export function renderVideoFrame(
   }
 
   // Last move highlight
-  if (visibleMove && !inViralHook && !inIntro && !activeTransition) {
+  if (visibleMove && !inViralHook && !inIntro && !inChapterBreak) {
     const fromGrid = squareToGrid(visibleMove.from, settings.boardFlipped);
     const toGrid = squareToGrid(visibleMove.to, settings.boardFlipped);
     ctx.fillStyle = boardTheme.highlightFrom;
@@ -2942,7 +3576,7 @@ export function renderVideoFrame(
   }
 
   // Custom Square Highlights
-  if (activeAnn?.highlights?.length && !inViralHook && !inIntro && !activeTransition && !inPuzzleFreeze) {
+  if (activeAnn?.highlights?.length && !inViralHook && !inIntro && !inChapterBreak && !inPuzzleFreeze) {
     for (const hl of activeAnn.highlights) {
       if (!/^[a-h][1-8]$/.test(hl.square)) continue;
       const hg = squareToGrid(hl.square, settings.boardFlipped);
@@ -2957,7 +3591,7 @@ export function renderVideoFrame(
   }
 
   // Viral X-Ray King Attack Heatmap
-  if (settings.showAttackHeatmap && !inViralHook && !inIntro && !activeTransition) {
+  if (settings.showAttackHeatmap && !inViralHook && !inIntro && !inChapterBreak) {
     const targetKingColor: 'w' | 'b' =
       visibleMove && (visibleMove.isCheck || visibleMove.isCheckmate || visibleMove.analysis?.isSacrifice)
         ? visibleMove.color === 'w'
@@ -3007,7 +3641,7 @@ export function renderVideoFrame(
   if (
     !inViralHook &&
     !inIntro &&
-    !activeTransition &&
+    !inChapterBreak &&
     !inPuzzleFreeze &&
     activeMove &&
     (activeMove.isCheck || activeMove.isCheckmate) &&
@@ -3161,9 +3795,9 @@ export function renderVideoFrame(
     ctx.textBaseline = 'middle';
     ctx.fillText(pillText, px + pillW / 2, py + pillH / 2 + 0.5);
     ctx.restore();
-  } else if (inViralHook || inIntro || activeTransition || inPuzzleFreeze || !activeMove || moveLocalT >= 1) {
+  } else if (inViralHook || inIntro || inChapterBreak || inPuzzleFreeze || !activeMove || moveLocalT >= 1) {
     const map =
-      inViralHook || inIntro || activeTransition || inPuzzleFreeze
+      inViralHook || inIntro || inChapterBreak || inPuzzleFreeze
         ? fenToPiecesMap(currentBoardFen)
         : activeMove
         ? piecesAfter
@@ -3329,7 +3963,7 @@ export function renderVideoFrame(
     !inViralHook &&
     !inIntro &&
     !inOutro &&
-    !activeTransition &&
+    !inChapterBreak &&
     !inPuzzleFreeze &&
     !inGhostReplay &&
     (activeMove.captured || triggerImpact || activeMove.isCheckmate || activeMove.promotion)
@@ -3361,7 +3995,7 @@ export function renderVideoFrame(
   }
 
   // Spotlight Focus Dimming around active square
-  if (activeAnn?.spotlight && visibleMove && !inViralHook && !inIntro && !activeTransition && !inOutro && !inPuzzleFreeze) {
+  if (activeAnn?.spotlight && visibleMove && !inViralHook && !inIntro && !inChapterBreak && !inOutro && !inPuzzleFreeze) {
     const focusSq =
       activeAnn.zoomTarget && /^[a-h][1-8]$/.test(activeAnn.zoomTarget)
         ? activeAnn.zoomTarget
@@ -3380,7 +4014,7 @@ export function renderVideoFrame(
 
   // Tactical Video Arrows (Manual + Optional Auto Engine Arrows + Smart Tactical Motif Callouts)
   let detectedMotif: TacticalMotifInfo | null = null;
-  if (!inPuzzleFreeze && !inGhostReplay && visibleMove && !inViralHook && !inIntro && !activeTransition && moveLocalT >= 0.72) {
+  if (!inPuzzleFreeze && !inGhostReplay && visibleMove && !inViralHook && !inIntro && !inChapterBreak && moveLocalT >= 0.72) {
     const arrowAlpha = Math.min(1, (moveLocalT - 0.72) / 0.25);
     const combinedArrows: BoardArrow[] = [];
     if (settings.autoEngineArrows !== false) {
@@ -3428,7 +4062,7 @@ export function renderVideoFrame(
     effectiveBadge &&
     !inViralHook &&
     !inIntro &&
-    !activeTransition &&
+    !inChapterBreak &&
     moveLocalT >= 0.76
   ) {
     const popProgress = Math.min(1, (moveLocalT - 0.76) / 0.22);
@@ -3453,7 +4087,7 @@ export function renderVideoFrame(
     visibleMove &&
     !inViralHook &&
     !inIntro &&
-    !activeTransition &&
+    !inChapterBreak &&
     moveLocalT >= 0.8
   ) {
     const mPop = Math.min(1, (moveLocalT - 0.8) / 0.18);
@@ -3494,7 +4128,7 @@ export function renderVideoFrame(
     !inGhostReplay &&
     !inViralHook &&
     !inIntro &&
-    !activeTransition &&
+    !inChapterBreak &&
     moveLocalT >= 0.88
   ) {
     const glideDur = activeSlot.glideEndSec - activeSlot.moveBeginSec;
@@ -3540,7 +4174,7 @@ export function renderVideoFrame(
       `Can you spot the critical continuation here? Solution in ${puzzleRemainingSec}...`;
     commentaryStyle = 'gold';
     countdownPill = `${puzzleRemainingSec}s`;
-  } else if (activeAnn?.caption?.trim() && visibleMove && !inViralHook && !inIntro && !inOutro && !inEndScreen && !activeTransition) {
+  } else if (activeAnn?.caption?.trim() && visibleMove && !inViralHook && !inIntro && !inOutro && !inEndScreen && !inChapterBreak) {
     commentaryTitle = `${visibleMove.moveNumber}${visibleMove.color === 'w' ? '.' : '...'} ${visibleMove.san}`;
     commentaryBody = activeAnn.caption.trim();
   } else if (
@@ -3552,7 +4186,7 @@ export function renderVideoFrame(
     !inIntro &&
     !inOutro &&
     !inEndScreen &&
-    !activeTransition
+    !inChapterBreak
   ) {
     commentaryTitle = activeStoryAnchor.title.trim() || commentaryTitle;
     commentaryBody = activeStoryAnchor.text.trim();
@@ -3567,19 +4201,19 @@ export function renderVideoFrame(
     !inIntro &&
     !inOutro &&
     !inEndScreen &&
-    !activeTransition &&
+    !inChapterBreak &&
     activeGame.openingName
   ) {
     commentaryTitle = `OPENING · ${activeGame.eco}`;
     commentaryBody = activeGame.openingName;
-  } else if (settings.guessTheEloMode && !inViralHook && !inIntro && !inOutro && !inEndScreen && !activeTransition) {
+  } else if (settings.guessTheEloMode && !inViralHook && !inIntro && !inOutro && !inEndScreen && !inChapterBreak) {
     commentaryTitle = 'GUESS THE ELO!';
     commentaryBody = `Options: ${settings.guessTheEloChoices || '800 · 1500 · 2400'} — Revealed at the end!`;
     commentaryStyle = 'gold';
   }
 
   // Optional On-Board Overlay (only when user explicitly picks overlay mode)
-  if (placement === 'overlay' && commentaryBody && !inViralHook && !inIntro && !inOutro && !inEndScreen && !activeTransition) {
+  if (placement === 'overlay' && commentaryBody && !inViralHook && !inIntro && !inOutro && !inEndScreen && !inChapterBreak) {
     const capAlpha = inPuzzleFreeze || inGhostReplay ? 1 : Math.min(1, slotElapsed / 0.2);
     drawCaptionCallout(
       ctx,
@@ -3795,7 +4429,7 @@ export function renderVideoFrame(
 
     // Dedicated Commentary Card cleanly OUTSIDE chessboard bottom
     const wantCommentVert =
-      placement === 'panel' && commentaryBody && !inViralHook && !inIntro && !inOutro && !inEndScreen && !activeTransition;
+      placement === 'panel' && commentaryBody && !inViralHook && !inIntro && !inOutro && !inEndScreen && !inChapterBreak;
     const wantEvalVert =
       Boolean(settings.showLiveEvalGraph) &&
       activeGame.moves.some((m) => m.evalCp !== undefined || m.evalMate !== undefined) &&
@@ -3961,7 +4595,7 @@ export function renderVideoFrame(
       !inIntro &&
       !inOutro &&
       !inEndScreen &&
-      !activeTransition &&
+      !inChapterBreak &&
       commentaryBody.length > 0;
 
     if (hasCommentaryToShow && remainingH > 68 * scale) {
@@ -4053,7 +4687,7 @@ export function renderVideoFrame(
     !inIntro &&
     !inOutro &&
     !inEndScreen &&
-    !activeTransition &&
+    !inChapterBreak &&
     visibleMoveIndex >= 0
   ) {
     const ribMoves = activeGame.moves.slice(Math.max(0, visibleMoveIndex - 4), visibleMoveIndex + 1);
@@ -4128,6 +4762,11 @@ export function renderVideoFrame(
         const txPos = Math.round((tr.startSec / timeline.totalDuration) * width);
         ctx.fillStyle = '#FFFFFF';
         ctx.fillRect(txPos - 1, barY - Math.round(2 * scale), 2, barH + Math.round(2 * scale));
+      }
+      for (const sc of timeline.standingsCards) {
+        const sxPos = Math.round((sc.startSec / timeline.totalDuration) * width);
+        ctx.fillStyle = '#FDE68A';
+        ctx.fillRect(sxPos - 1, barY - Math.round(2 * scale), 2, barH + Math.round(2 * scale));
       }
     } else {
       ctx.fillStyle = tpl.accentColor;
@@ -4378,6 +5017,21 @@ export function renderVideoFrame(
     );
   }
 
+  // 10D. Post-Game Result & Live Tournament Standings Card
+  if (activeStandingsCard) {
+    renderPostGameStandingsCard(
+      ctx,
+      width,
+      height,
+      activeStandingsCard,
+      settings,
+      timeSec,
+      tpl.accentColor,
+      scale,
+      activeStoryAnchor?.phase === 'standings' ? activeStoryAnchor.text : undefined
+    );
+  }
+
   // 11. Outro Result Card (with Guess-the-Elo Reveal + Series Score + YouTube Subscribe CTA)
   if (inOutro && timeline.outroCardEnd > timeline.movesEnd) {
     const outroElapsed = timeSec - timeline.movesEnd;
@@ -4424,9 +5078,17 @@ export function renderVideoFrame(
 
     ctx.textAlign = 'center';
     ctx.fillStyle = tpl.accentColor;
-    ctx.font = `800 ${Math.round(25 * scale)}px "Outfit", sans-serif`;
+    ctx.font = `800 ${Math.round(24 * scale)}px "IBM Plex Sans Arabic", "Outfit", sans-serif`;
+    let multiOutroLabel = `Tournament Complete · ${timeline.chapters.length} Games`;
+    if (isMultiGame && timeline.finalStandings.length === 2) {
+      const [p1, p2] = timeline.finalStandings;
+      multiOutroLabel = `${p1.name.split(',')[0].slice(0, 14)} ${formatTournamentPoints(p1.points)} – ${formatTournamentPoints(p2.points)} ${p2.name.split(',')[0].slice(0, 14)}`;
+    } else if (isMultiGame && timeline.finalStandings.length > 0) {
+      const champ = timeline.finalStandings[0];
+      multiOutroLabel = `🏆 ${champ.name.slice(0, 20)} Leads (${formatTournamentPoints(champ.points)} pts)`;
+    }
     const resultLabel = isMultiGame
-      ? `Series Complete · Score ${timeline.finalWhiteScore} – ${timeline.finalBlackScore}`
+      ? multiOutroLabel
       : activeGame.result === '1-0'
       ? `${rawWhiteName} Wins (1–0)`
       : activeGame.result === '0-1'
@@ -4528,7 +5190,7 @@ export function renderVideoFrame(
   }
 
   // 12. Burn-in Kinetic Word-by-Word Subtitles (synced across audio story segments or custom captions)
-  if (settings.burnInCaptionsEnabled && !inViralHook && !inEndScreen && !activeTransition) {
+  if (settings.burnInCaptionsEnabled && !inViralHook && !inEndScreen && !inChapterBreak) {
     let kineticText = '';
     let kineticProgress = 0.5;
 
@@ -4577,7 +5239,7 @@ export function renderVideoFrame(
   }
 
   // Custom Transparent Logo (floating smoothly across the entire video frame or pinned)
-  if (!inViralHook && !activeTransition && !inEndScreen) {
+  if (!inViralHook && !inChapterBreak && !inEndScreen) {
     drawCustomLogo(
       ctx,
       settings,

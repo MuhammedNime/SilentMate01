@@ -21,13 +21,49 @@ export interface WatchlistSeed {
 }
 
 export const DEFAULT_GM_WATCHLIST: WatchlistSeed[] = [
+  { platform: 'chesscom', username: 'GukeshDommaraju', displayName: 'Gukesh Dommaraju' },
+  { platform: 'chesscom', username: 'Javokhir_Sindarov', displayName: 'Javokhir Sindarov' },
   { platform: 'lichess', username: 'DrNykterstein', displayName: 'Magnus Carlsen' },
+  { platform: 'chesscom', username: 'NodirbekAbdusattorov', displayName: 'Nodirbek Abdusattorov' },
   { platform: 'lichess', username: 'Hikaru', displayName: 'Hikaru Nakamura' },
   { platform: 'lichess', username: 'Firouzja2003', displayName: 'Alireza Firouzja' },
   { platform: 'lichess', username: 'FabianoCaruana', displayName: 'Fabiano Caruana' },
-  { platform: 'lichess', username: 'GukeshD', displayName: 'Gukesh Dommaraju' },
-  { platform: 'chesscom', username: 'MagnusCarlsen', displayName: 'Magnus Carlsen (Chess.com)' },
+  { platform: 'lichess', username: 'GukeshD', displayName: 'Gukesh D (Lichess)' },
 ];
+
+const GM_ACCOUNT_MAP: Record<string, Array<{ platform: 'lichess' | 'chesscom'; username: string }>> = {
+  gukesh: [
+    { platform: 'chesscom', username: 'GukeshDommaraju' },
+    { platform: 'lichess', username: 'GukeshD' },
+  ],
+  sindarov: [
+    { platform: 'chesscom', username: 'Javokhir_Sindarov' },
+    { platform: 'lichess', username: 'Javokhir_Sindarov05' },
+  ],
+  abdusattorov: [
+    { platform: 'chesscom', username: 'NodirbekAbdusattorov' },
+    { platform: 'lichess', username: 'ChessWarrior7197' },
+  ],
+  carlsen: [
+    { platform: 'lichess', username: 'DrNykterstein' },
+    { platform: 'chesscom', username: 'MagnusCarlsen' },
+  ],
+  nakamura: [
+    { platform: 'lichess', username: 'Hikaru' },
+    { platform: 'chesscom', username: 'Hikaru' },
+  ],
+  firouzja: [
+    { platform: 'lichess', username: 'Firouzja2003' },
+    { platform: 'chesscom', username: 'Firouzja2003' },
+  ],
+  caruana: [
+    { platform: 'lichess', username: 'FabianoCaruana' },
+    { platform: 'chesscom', username: 'FabianoCaruana' },
+  ],
+  praggnanandhaa: [{ platform: 'chesscom', username: 'rpragchess' }],
+  erigaisi: [{ platform: 'chesscom', username: 'ArjunErigaisi' }],
+  nepomniachtchi: [{ platform: 'lichess', username: 'lachesisQ' }],
+};
 
 export interface QuickRequestChip {
   id: string;
@@ -39,6 +75,22 @@ export interface QuickRequestChip {
 }
 
 export const QUICK_SMART_REQUESTS: QuickRequestChip[] = [
+  {
+    id: 'gukesh_latest',
+    labelEn: 'Gukesh Dommaraju',
+    labelAr: 'مباريات جوكيش',
+    query: 'جوكيش Gukesh',
+    era: 'modern',
+    minElo: 2500,
+  },
+  {
+    id: 'sindarov_latest',
+    labelEn: 'Javokhir Sindarov',
+    labelAr: 'مباريات سنداروف',
+    query: 'سنداروف Sindarov',
+    era: 'modern',
+    minElo: 2500,
+  },
   {
     id: 'carlsen_latest',
     labelEn: 'Magnus Carlsen Latest',
@@ -78,14 +130,6 @@ export const QUICK_SMART_REQUESTS: QuickRequestChip[] = [
     query: 'صقلي ناجدورف Sicilian Najdorf',
     era: 'all',
     minElo: 2400,
-  },
-  {
-    id: 'hikaru_blitz',
-    labelEn: 'Hikaru Nakamura',
-    labelAr: 'هيكارو ناكامورا',
-    query: 'هيكارو ناكامورا Hikaru',
-    era: 'modern',
-    minElo: 0,
   },
 ];
 
@@ -224,6 +268,40 @@ export function searchCuratedLocalGames(req: SmartSearchRequest): DiscoveredGame
   return items;
 }
 
+function parseClientBroadcastItem(item: Record<string, unknown>): LiveBroadcastTournament | null {
+  const tour = (item.tour as Record<string, unknown> | undefined) || item;
+  const id = String(tour.id || '').trim();
+  if (!id) return null;
+
+  const rawRounds = Array.isArray(item.rounds)
+    ? (item.rounds as Array<Record<string, unknown>>)
+    : item.round && typeof item.round === 'object'
+    ? [item.round as Record<string, unknown>]
+    : [];
+
+  const rounds = rawRounds
+    .map((r) => ({
+      id: String(r.id || ''),
+      name: String(r.name || 'Round'),
+      ongoing: Boolean(r.ongoing),
+      finished: Boolean(r.finished),
+      startsAt: typeof r.startsAt === 'number' ? r.startsAt : undefined,
+      url: typeof r.url === 'string' ? r.url : undefined,
+    }))
+    .filter((r) => Boolean(r.id));
+
+  return {
+    id,
+    name: String(tour.name || 'Chess Broadcast'),
+    slug: typeof tour.slug === 'string' ? tour.slug : undefined,
+    tier: typeof tour.tier === 'number' ? tour.tier : undefined,
+    description: typeof tour.description === 'string' ? tour.description : undefined,
+    url: typeof tour.url === 'string' ? tour.url : undefined,
+    ongoing: rounds.some((r) => r.ongoing) || Boolean(tour.active),
+    rounds,
+  };
+}
+
 export async function fetchLiveBroadcasts(): Promise<LiveBroadcastTournament[]> {
   if (canUseBackendApi()) {
     try {
@@ -232,53 +310,127 @@ export async function fetchLiveBroadcasts(): Promise<LiveBroadcastTournament[]> 
       });
       if (res.ok) {
         const data = (await res.json()) as { tournaments?: LiveBroadcastTournament[] };
-        if (Array.isArray(data.tournaments)) return data.tournaments;
+        if (Array.isArray(data.tournaments) && data.tournaments.length > 0) {
+          return data.tournaments;
+        }
       }
     } catch {
       // Fallback to direct CORS fetch
     }
   }
 
-  const directRes = await fetch('https://lichess.org/api/broadcast?nb=14', {
-    headers: { Accept: 'application/x-ndjson, application/json' },
-    signal: AbortSignal.timeout(9000),
-  });
-  if (!directRes.ok) {
-    throw new Error(`Broadcast API returned ${directRes.status}`);
-  }
-  const raw = (await directRes.text()).trim();
-  if (!raw) return [];
-  const items: Array<Record<string, unknown>> = raw.startsWith('[')
-    ? (JSON.parse(raw) as Array<Record<string, unknown>>)
-    : raw
-        .split('\n')
-        .map((l) => l.trim())
-        .filter(Boolean)
-        .map((l) => JSON.parse(l) as Record<string, unknown>);
+  const [topRes, directRes] = await Promise.allSettled([
+    fetch('https://lichess.org/api/broadcast/top', {
+      headers: { Accept: 'application/json' },
+      signal: AbortSignal.timeout(9000),
+    }),
+    fetch('https://lichess.org/api/broadcast?nb=20', {
+      headers: { Accept: 'application/x-ndjson, application/json' },
+      signal: AbortSignal.timeout(9000),
+    }),
+  ]);
 
-  return items.map((item) => {
-    const tour = (item.tour as Record<string, unknown> | undefined) || item;
-    const rounds = Array.isArray(item.rounds)
-      ? (item.rounds as Array<Record<string, unknown>>).map((r) => ({
-          id: String(r.id || ''),
-          name: String(r.name || 'Round'),
-          ongoing: Boolean(r.ongoing),
-          finished: Boolean(r.finished),
-          startsAt: typeof r.startsAt === 'number' ? r.startsAt : undefined,
-          url: typeof r.url === 'string' ? r.url : undefined,
-        }))
-      : [];
-    return {
-      id: String(tour.id || ''),
-      name: String(tour.name || 'Chess Broadcast'),
-      slug: typeof tour.slug === 'string' ? tour.slug : undefined,
-      tier: typeof tour.tier === 'number' ? tour.tier : undefined,
-      description: typeof tour.description === 'string' ? tour.description : undefined,
-      url: typeof tour.url === 'string' ? tour.url : undefined,
-      ongoing: rounds.some((r) => r.ongoing),
-      rounds,
-    };
+  const byId = new Map<string, LiveBroadcastTournament>();
+
+  if (directRes.status === 'fulfilled' && directRes.value.ok) {
+    const raw = (await directRes.value.text()).trim();
+    if (raw) {
+      const items: Array<Record<string, unknown>> = raw.startsWith('[')
+        ? (JSON.parse(raw) as Array<Record<string, unknown>>)
+        : raw
+            .split('\n')
+            .map((l) => l.trim())
+            .filter(Boolean)
+            .map((l) => JSON.parse(l) as Record<string, unknown>);
+      for (const item of items) {
+        const parsed = parseClientBroadcastItem(item);
+        if (parsed) byId.set(parsed.id, parsed);
+      }
+    }
+  }
+
+  if (topRes.status === 'fulfilled' && topRes.value.ok) {
+    try {
+      const topJson = (await topRes.value.json()) as {
+        active?: Array<Record<string, unknown>>;
+        past?: { currentPageResults?: Array<Record<string, unknown>> };
+      };
+      const entries = [
+        ...(Array.isArray(topJson.active) ? topJson.active : []),
+        ...(Array.isArray(topJson.past?.currentPageResults) ? topJson.past.currentPageResults : []),
+      ];
+      for (const item of entries) {
+        const parsed = parseClientBroadcastItem(item);
+        if (!parsed) continue;
+        const prev = byId.get(parsed.id);
+        if (prev) {
+          byId.set(parsed.id, {
+            ...parsed,
+            rounds: prev.rounds.length >= parsed.rounds.length ? prev.rounds : parsed.rounds,
+            ongoing: prev.ongoing || parsed.ongoing,
+            tier: Math.max(prev.tier || 0, parsed.tier || 0) || undefined,
+          });
+        } else {
+          byId.set(parsed.id, parsed);
+        }
+      }
+    } catch {
+      // ignore parse issue
+    }
+  }
+
+  if (byId.size === 0) {
+    throw new Error('Could not reach live broadcasts API');
+  }
+
+  return Array.from(byId.values()).sort(
+    (a, b) =>
+      (Number(b.ongoing) - Number(a.ongoing)) ||
+      ((b.tier || 0) - (a.tier || 0)) ||
+      (b.rounds.length - a.rounds.length)
+  );
+}
+
+async function fetchBroadcastSearchToursDirect(query: string): Promise<LiveBroadcastTournament[]> {
+  const q = query.trim();
+  if (!q) return [];
+  const res = await fetch(`https://lichess.org/api/broadcast/search?q=${encodeURIComponent(q)}`, {
+    headers: { Accept: 'application/json' },
+    signal: AbortSignal.timeout(8000),
   });
+  if (!res.ok) return [];
+  const data = (await res.json()) as { currentPageResults?: Array<Record<string, unknown>> };
+  const tours: LiveBroadcastTournament[] = [];
+  for (const item of data.currentPageResults || []) {
+    const parsed = parseClientBroadcastItem(item);
+    if (parsed) tours.push(parsed);
+  }
+  return tours.sort((a, b) => ((b.tier || 0) - (a.tier || 0)) || (Number(b.ongoing) - Number(a.ongoing)));
+}
+
+export async function fetchBroadcastTournamentGames(
+  tourId: string,
+  _tournamentName?: string,
+  maxGames = 48
+): Promise<DiscoveredGameResult[]> {
+  const direct = await fetch(`https://lichess.org/api/broadcast/${encodeURIComponent(tourId)}.pgn`, {
+    signal: AbortSignal.timeout(11000),
+  });
+  if (!direct.ok) return [];
+  const text = await direct.text();
+  const allChunks = splitMultiplePgns(text);
+  const sampleChunks =
+    allChunks.length > 260 ? [...allChunks.slice(0, 80), ...allChunks.slice(-180)] : allChunks;
+  const out: DiscoveredGameResult[] = [];
+  for (const ch of sampleChunks) {
+    const parsed = pgnChunkToDiscovered(ch, 'lichess_broadcast', `bt_${tourId}`, ['LiveBroadcast']);
+    if (parsed) {
+      out.push(parsed);
+    }
+  }
+  return out
+    .sort((a, b) => b.date.localeCompare(a.date) || (b.avgElo - a.avgElo))
+    .slice(0, maxGames);
 }
 
 export async function fetchBroadcastRoundGames(
@@ -307,7 +459,7 @@ export async function fetchBroadcastRoundGames(
     throw new Error(`Broadcast round returned ${direct.status}`);
   }
   const text = await direct.text();
-  const chunks = splitMultiplePgns(text).slice(0, 32);
+  const chunks = splitMultiplePgns(text).slice(0, 60);
   const out: DiscoveredGameResult[] = [];
   for (const ch of chunks) {
     const parsed = pgnChunkToDiscovered(ch, 'lichess_broadcast', `bc_${roundId}`, ['LiveBroadcast']);
@@ -353,7 +505,7 @@ export async function syncWatchlistPlayers(
   const games: DiscoveredGameResult[] = [];
 
   await Promise.allSettled(
-    accounts.slice(0, 6).map(async ({ platform, username }) => {
+    accounts.slice(0, 8).map(async ({ platform, username }) => {
       if (platform === 'lichess') {
         const [uRes, gRes] = await Promise.all([
           fetch(`https://lichess.org/api/user/${encodeURIComponent(username)}`, {
@@ -466,7 +618,7 @@ export async function syncWatchlistPlayers(
                 const d = pgnChunkToDiscovered(
                   g.pgn,
                   'chesscom_player',
-                  `cc_${lower}`,
+                  `cc_${g.url?.split('/').pop() || lower}`,
                   [g.time_class || 'chesscom'],
                   g.url
                 );
@@ -517,7 +669,7 @@ export async function runSmartChessSearch(
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify(payload),
-        signal: AbortSignal.timeout(16000),
+        signal: AbortSignal.timeout(18000),
       });
       if (res.ok) {
         const data = (await res.json()) as {
@@ -534,14 +686,86 @@ export async function runSmartChessSearch(
     }
   }
 
-  // Fallback for standalone APK or if backend returned zero remote games
+  // Direct CORS fallback for standalone Capacitor APK or if backend returned zero remote games
   if (remoteGames.length === 0) {
     try {
-      const broadcasts = await fetchLiveBroadcasts();
-      const firstOngoing = broadcasts[0]?.rounds.find((r) => r.ongoing) || broadcasts[0]?.rounds[0];
-      if (firstOngoing?.id) {
-        const bcGames = await fetchBroadcastRoundGames(firstOngoing.id, broadcasts[0]?.name);
-        remoteGames.push(...bcGames);
+      const surnameHints = localAliases.filter((a) => !a.includes(' ')).map((a) => a.toLowerCase());
+      const matchedAccounts: Array<{ platform: 'lichess' | 'chesscom'; username: string }> = [];
+      for (const s of surnameHints) {
+        const mapped = GM_ACCOUNT_MAP[s];
+        if (mapped) matchedAccounts.push(...mapped);
+      }
+      for (const w of payload.watchlist || []) {
+        if (
+          !matchedAccounts.some(
+            (a) => a.platform === w.platform && a.username.toLowerCase() === w.username.toLowerCase()
+          )
+        ) {
+          matchedAccounts.push(w);
+        }
+      }
+
+      const broadcastSearchTerms = Array.from(
+        new Set([
+          ...surnameHints,
+          ...(/^[a-zA-Z0-9\s.'-]{3,40}$/.test(req.query.trim()) && surnameHints.length === 0
+            ? [req.query.trim()]
+            : []),
+        ])
+      ).slice(0, 2);
+
+      const [broadcastListRes, playerSyncRes, ...searchTourRes] = await Promise.allSettled([
+        fetchLiveBroadcasts(),
+        matchedAccounts.length > 0 && req.sourceFilter !== 'broadcasts' && req.sourceFilter !== 'masters'
+          ? syncWatchlistPlayers(matchedAccounts.slice(0, 5), 5)
+          : Promise.resolve({ profiles: [], games: [] as DiscoveredGameResult[] }),
+        ...broadcastSearchTerms.map((term) => fetchBroadcastSearchToursDirect(term)),
+      ]);
+
+      const targetTours: LiveBroadcastTournament[] = [];
+      const seenTour = new Set<string>();
+      for (const sr of searchTourRes) {
+        if (sr.status === 'fulfilled') {
+          for (const t of sr.value.slice(0, 3)) {
+            if (!seenTour.has(t.id)) {
+              seenTour.add(t.id);
+              targetTours.push(t);
+            }
+          }
+        }
+      }
+      if (broadcastListRes.status === 'fulfilled') {
+        for (const t of broadcastListRes.value.slice(0, 4)) {
+          if (!seenTour.has(t.id)) {
+            seenTour.add(t.id);
+            targetTours.push(t);
+          }
+        }
+      }
+
+      if (req.sourceFilter !== 'players' && req.sourceFilter !== 'masters') {
+        const tourResults = await Promise.allSettled(
+          targetTours.slice(0, 4).map(async (t, idx) => {
+            if ((broadcastSearchTerms.length > 0 && idx < 2) || t.rounds.length === 0) {
+              const full = await fetchBroadcastTournamentGames(t.id, t.name, 45).catch(
+                () => [] as DiscoveredGameResult[]
+              );
+              if (full.length > 0) return full;
+            }
+            const round =
+              [...t.rounds].reverse().find((r) => r.finished) ||
+              t.rounds.find((r) => r.ongoing) ||
+              t.rounds[t.rounds.length - 1];
+            return round?.id ? fetchBroadcastRoundGames(round.id, t.name) : [];
+          })
+        );
+        for (const tr of tourResults) {
+          if (tr.status === 'fulfilled') remoteGames.push(...tr.value);
+        }
+      }
+
+      if (playerSyncRes.status === 'fulfilled') {
+        remoteGames.push(...playerSyncRes.value.games);
       }
     } catch {
       // ignore network failure
@@ -550,7 +774,7 @@ export async function runSmartChessSearch(
 
   // Merge curated local matches + remote games, deduplicated and relevance-ranked
   const mergedMap = new Map<string, DiscoveredGameResult>();
-  for (const g of [...curatedLocal, ...remoteGames]) {
+  for (const g of [...remoteGames, ...curatedLocal]) {
     if (!mergedMap.has(g.id)) {
       mergedMap.set(g.id, g);
     }
@@ -565,7 +789,7 @@ export async function runSmartChessSearch(
     ])
   );
 
-  const ranked = Array.from(mergedMap.values())
+  const scoredAll = Array.from(mergedMap.values())
     .filter((g) => {
       if (req.era && req.era !== 'all' && g.era !== req.era) return false;
       if (req.minElo && req.minElo > 0 && g.avgElo > 0 && g.avgElo < req.minElo) return false;
@@ -575,18 +799,34 @@ export async function runSmartChessSearch(
     .map((g) => {
       let score = 0;
       const hay = `${g.white} ${g.black} ${g.event} ${g.opening} ${g.eco} ${g.tags.join(' ')}`.toLowerCase();
+      let tokenHits = 0;
       for (const tok of tokenPool) {
-        if (hay.includes(tok)) score += 30;
+        if (hay.includes(tok)) {
+          score += 55;
+          tokenHits++;
+        }
       }
-      if (g.tags.includes('CuratedMaster') && tokenPool.some((t) => hay.includes(t))) {
-        score += 20;
+      if (g.tags.includes('CuratedMaster') && tokenHits > 0) {
+        score += 15;
       }
       if (g.avgElo >= 2700) score += 8;
       else if (g.avgElo >= 2500) score += 4;
       if (g.result === '1-0' || g.result === '0-1') score += 3;
-      return { g, score };
-    })
-    .sort((a, b) => (b.score - a.score) || (b.g.avgElo - a.g.avgElo) || (b.g.year - a.g.year))
+      return { g, score, tokenHits };
+    });
+
+  // If user searched for specific player/keyword and we found exact matches, prioritize exact matches instead of flooding with unrelated generic boards
+  const hasExactHits = tokenPool.length > 0 && scoredAll.some((x) => x.tokenHits > 0);
+  const filteredFinal = hasExactHits ? scoredAll.filter((x) => x.tokenHits > 0) : scoredAll;
+
+  const ranked = filteredFinal
+    .sort(
+      (a, b) =>
+        (b.score - a.score) ||
+        b.g.date.localeCompare(a.g.date) ||
+        (b.g.year - a.g.year) ||
+        (b.g.avgElo - a.g.avgElo)
+    )
     .slice(0, 32)
     .map((x) => attachDramaToDiscoveredGame(x.g));
 
@@ -604,10 +844,14 @@ export async function fetchRecentFinishedMatches(options?: {
 }): Promise<DiscoveredGameResult[]> {
   const lang = options?.lang || 'en';
   const minElo = options?.minElo || 0;
-  const watchlist = (options?.watchlist || DEFAULT_GM_WATCHLIST.slice(0, 4).map((w) => ({
-    platform: w.platform,
-    username: w.username,
-  }))).slice(0, 5);
+  const watchlist = (
+    options?.watchlist && options.watchlist.length > 0
+      ? options.watchlist
+      : DEFAULT_GM_WATCHLIST.map((w) => ({
+          platform: w.platform,
+          username: w.username,
+        }))
+  ).slice(0, 8);
 
   let games: DiscoveredGameResult[] = [];
   if (canUseBackendApi()) {
@@ -616,7 +860,7 @@ export async function fetchRecentFinishedMatches(options?: {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({ watchlist, minElo }),
-        signal: AbortSignal.timeout(14000),
+        signal: AbortSignal.timeout(16000),
       });
       if (res.ok) {
         const data = (await res.json()) as { games?: DiscoveredGameResult[] };
@@ -635,18 +879,29 @@ export async function fetchRecentFinishedMatches(options?: {
     const seen = new Set<string>();
     try {
       const tours = await fetchLiveBroadcasts();
-      const targetRounds: Array<{ id: string; name: string }> = [];
-      for (const t of tours) {
-        const round =
-          t.rounds.find((r) => r.ongoing) ||
-          [...t.rounds].reverse().find((r) => r.finished) ||
-          t.rounds[t.rounds.length - 1];
-        if (round?.id) targetRounds.push({ id: round.id, name: t.name });
-        if (targetRounds.length >= 2) break;
-      }
-      const roundResults = await Promise.allSettled(
-        targetRounds.map((r) => fetchBroadcastRoundGames(r.id, r.name))
-      );
+      const topTours = tours.slice(0, 5);
+      const [roundResults, playerSynced] = await Promise.all([
+        Promise.allSettled(
+          topTours.map(async (t) => {
+            const finishedRound = [...t.rounds].reverse().find((r) => r.finished);
+            const ongoingRound = t.rounds.find((r) => r.ongoing);
+            const preferredRound = finishedRound || ongoingRound || t.rounds[t.rounds.length - 1];
+            if (preferredRound?.id) {
+              const rGames = await fetchBroadcastRoundGames(preferredRound.id, t.name).catch(
+                () => [] as DiscoveredGameResult[]
+              );
+              const done = rGames.filter((g) => g.result !== '*' && g.totalPlies >= 8);
+              if (done.length > 0) return done;
+            }
+            return fetchBroadcastTournamentGames(t.id, t.name, 28).catch(() => []);
+          })
+        ),
+        syncWatchlistPlayers(watchlist.slice(0, 6), 3).catch(() => ({
+          profiles: [],
+          games: [] as DiscoveredGameResult[],
+        })),
+      ]);
+
       for (const rr of roundResults) {
         if (rr.status === 'fulfilled') {
           for (const g of rr.value) {
@@ -658,10 +913,6 @@ export async function fetchRecentFinishedMatches(options?: {
           }
         }
       }
-      const playerSynced = await syncWatchlistPlayers(watchlist.slice(0, 3), 2).catch(() => ({
-        profiles: [],
-        games: [],
-      }));
       for (const g of playerSynced.games) {
         if (g.result === '*' || g.totalPlies < 8) continue;
         if (!seen.has(g.id)) {
@@ -678,6 +929,11 @@ export async function fetchRecentFinishedMatches(options?: {
   return games
     .map((g) => attachDramaToDiscoveredGame(g, lang))
     .filter((g) => (minElo > 0 && g.avgElo > 0 ? g.avgElo >= minElo : true))
-    .sort((a, b) => ((b.dramaScore || 0) - (a.dramaScore || 0)) || (b.avgElo - a.avgElo))
-    .slice(0, 24);
+    .sort(
+      (a, b) =>
+        b.date.localeCompare(a.date) ||
+        ((b.dramaScore || 0) - (a.dramaScore || 0)) ||
+        (b.avgElo - a.avgElo)
+    )
+    .slice(0, 28);
 }

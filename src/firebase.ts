@@ -13,6 +13,7 @@ const app = initializeApp(firebaseConfig);
 export const db = getFirestore(app, firebaseConfig.firestoreDatabaseId);
 export const auth = getAuth(app);
 const googleProvider = new GoogleAuthProvider();
+googleProvider.setCustomParameters({ prompt: 'select_account' });
 
 export enum OperationType {
   CREATE = 'create',
@@ -77,9 +78,26 @@ async function testConnection() {
 }
 testConnection();
 
-export async function signInWithGoogle(): Promise<User> {
-  const result = await signInWithPopup(auth, googleProvider);
-  return result.user;
+export interface GoogleSignInOutcome {
+  user: User | null;
+  cancelled?: boolean;
+  errorCode?: string;
+}
+
+export async function signInWithGoogle(): Promise<GoogleSignInOutcome> {
+  try {
+    const result = await signInWithPopup(auth, googleProvider);
+    return { user: result.user };
+  } catch (err: unknown) {
+    const code =
+      typeof err === 'object' && err !== null && 'code' in err
+        ? String((err as { code?: unknown }).code || '')
+        : '';
+    if (code === 'auth/popup-closed-by-user' || code === 'auth/cancelled-popup-request') {
+      return { user: null, cancelled: true, errorCode: code };
+    }
+    return { user: null, errorCode: code || 'auth/unknown' };
+  }
 }
 
 export async function signOutUser(): Promise<void> {

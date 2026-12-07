@@ -124,9 +124,48 @@ export async function triggerHaptic(kind: HapticKind = 'tap', enabled?: boolean)
   }
 }
 
+const RUNTIME_API_URL_KEY = 'silentmate_cloud_api_url';
+
+function normalizeServerBaseUrl(raw?: string | null): string {
+  if (!raw || typeof raw !== 'string') return '';
+  const trimmed = raw.trim().replace(/\/+$/, '');
+  if (!trimmed) return '';
+  if (/^https?:\/\//i.test(trimmed)) return trimmed;
+  return `https://${trimmed}`;
+}
+
+export function getRuntimeApiBaseUrl(): string {
+  try {
+    if (typeof window !== 'undefined' && window.localStorage) {
+      return normalizeServerBaseUrl(window.localStorage.getItem(RUNTIME_API_URL_KEY));
+    }
+  } catch {
+    // Ignore storage access errors
+  }
+  return '';
+}
+
+export function setRuntimeApiBaseUrl(url?: string): string {
+  const normalized = normalizeServerBaseUrl(url);
+  try {
+    if (typeof window !== 'undefined' && window.localStorage) {
+      if (normalized) {
+        window.localStorage.setItem(RUNTIME_API_URL_KEY, normalized);
+      } else {
+        window.localStorage.removeItem(RUNTIME_API_URL_KEY);
+      }
+    }
+  } catch {
+    // Ignore storage write errors
+  }
+  return normalized;
+}
+
 export function resolveApiBaseUrl(): string {
+  const runtimeUrl = getRuntimeApiBaseUrl();
+  if (runtimeUrl) return runtimeUrl;
   const configured = import.meta.env.VITE_API_BASE_URL;
-  return typeof configured === 'string' ? configured.trim().replace(/\/+$/, '') : '';
+  return normalizeServerBaseUrl(typeof configured === 'string' ? configured : '');
 }
 
 export function resolveApiUrl(path: string): string {
@@ -369,6 +408,94 @@ interface SilentMateTtsPlugin {
 
 const SilentMateTts = registerPlugin<SilentMateTtsPlugin>('SilentMateTts');
 
+export async function testBackendHealth(overrideUrl?: string): Promise<{
+  ok: boolean;
+  ffmpeg: boolean;
+  aiConfigured: boolean;
+  keyCount: number;
+  testedUrl: string;
+  error?: string;
+}> {
+  const customBase = normalizeServerBaseUrl(overrideUrl);
+  const base = customBase || resolveApiBaseUrl();
+  const buildUrl = (path: string) => (base ? `${base}${path}` : path);
+
+  if (isNativeAndroid() && !base) {
+    return {
+      ok: false,
+      ffmpeg: false,
+      aiConfigured: false,
+      keyCount: 0,
+      testedUrl: '',
+      error: 'No Cloud Server URL configured yet.',
+    };
+  }
+
+  try {
+    const [healthRes, aiRes] = await Promise.all([
+      fetch(buildUrl('/api/health'), { signal: AbortSignal.timeout(6000) }),
+      fetch(buildUrl('/api/ai-status'), { signal: AbortSignal.timeout(6000) }).catch(() => null),
+    ]);
+    if (!healthRes.ok) {
+      return {
+        ok: false,
+        ffmpeg: false,
+        aiConfigured: false,
+        keyCount: 0,
+        testedUrl: base || (typeof window !== 'undefined' ? window.location.origin : ''),
+        error: `HTTP ${healthRes.status}`,
+      };
+    }
+    const healthJson = (await healthRes.json()) as { ok?: boolean; ffmpeg?: boolean };
+    const aiJson = aiRes && aiRes.ok
+      ? ((await aiRes.json()) as { configured?: boolean; keyCount?: number })
+      : { configured: false, keyCount: 0 };
+
+    return {
+      ok: Boolean(healthJson.ok),
+      ffmpeg: Boolean(healthJson.ffmpeg),
+      aiConfigured: Boolean(aiJson.configured),
+      keyCount: typeof aiJson.keyCount === 'number' ? aiJson.keyCount : 0,
+      testedUrl: base || (typeof window !== 'undefined' ? window.location.origin : ''),
+    };
+  } catch (err) {
+    return {
+      ok: false,
+      ffmpeg: false,
+      aiConfigured: false,
+      keyCount: 0,
+      testedUrl: base || (typeof window !== 'undefined' ? window.location.origin : ''),
+      error: err instanceof Error ? err.message : 'Connection failed',
+    };
+  }
+}
+
+export async function fetchAiServerStatus(): Promise<{
+  reachable: boolean;
+  configured: boolean;
+  keyCount: number;
+}> {
+  if (!canReachBackendApi()) {
+    return { reachable: false, configured: false, keyCount: 0 };
+  }
+  try {
+    const res = await fetch(resolveApiUrl('/api/ai-status'), {
+      signal: AbortSignal.timeout(5000),
+    });
+    if (!res.ok) {
+      return { reachable: true, configured: false, keyCount: 0 };
+    }
+    const data = (await res.json()) as { configured?: boolean; keyCount?: number };
+    return {
+      reachable: true,
+      configured: Boolean(data.configured),
+      keyCount: typeof data.keyCount === 'number' ? data.keyCount : 0,
+    };
+  } catch {
+    return { reachable: false, configured: false, keyCount: 0 };
+  }
+}
+
 export async function synthesizeSpeechClip(
   text: string,
   lang: 'en' | 'ar',
@@ -387,6 +514,7 @@ export async function synthesizeSpeechClip(
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({ text, lang, voiceName, style }),
+        signal: AbortSignal.timeout(25000),
       });
       const rawText = await res.text();
       let data: { audioBase64?: string; error?: string } = {};
@@ -395,8 +523,8 @@ export async function synthesizeSpeechClip(
       } catch {
         throw new Error(
           lang === 'ar'
-            ? 'تعذر قراءة استجابة خدمة الصوت من الخادم. تأكد من تشغيل الخادم وإعداد GEMINI_API_KEY.'
-            : 'Voice service returned a non-JSON response. Please verify the server and GEMINI_API_KEY.'
+            ? 'تعذر قراءة استجابة خدمة الصوت من الخادم. تأكد من تشغيل الخادم وإعداد GEMINI_API_KEY في Settings > Secrets.'
+            : 'Voice service returned a non-JSON response. Please verify the server and GEMINI_API_KEY in Settings > Secrets.'
         );
       }
       if (!res.ok || !data.audioBase64) {
@@ -405,6 +533,13 @@ export async function synthesizeSpeechClip(
       return { audioBase64: data.audioBase64, source: 'gemini-tts' };
     } catch (err) {
       if (!isNativeAndroid()) {
+        if (err instanceof DOMException && err.name === 'TimeoutError') {
+          throw new Error(
+            lang === 'ar'
+              ? 'انتهت مهلة الاتصال بخادم الصوت. يرجى إعادة المحاولة.'
+              : 'Voice synthesis request timed out. Please try again.'
+          );
+        }
         throw err instanceof Error ? err : new Error('Gemini voice synthesis failed');
       }
     }

@@ -335,9 +335,12 @@ export type EncoderPreference = 'auto' | 'webcodecs' | 'mediarecorder' | 'ffmpeg
 export type GeminiVoiceId = 'Fenrir' | 'Charon' | 'Kore' | 'Puck' | 'Zephyr';
 export type CommentaryStyleMode = 'shorts' | 'deep';
 
+export type ThumbnailPresetId = 'classic_climax' | 'shockwave_blunder' | 'tournament_trophy';
+
 export interface StoryNarrationSegment {
   id: string;
-  phase: 'intro' | 'opening' | 'middlegame' | 'tactic' | 'endgame' | 'outro';
+  phase: 'intro' | 'opening' | 'middlegame' | 'tactic' | 'endgame' | 'standings' | 'outro';
+  chapterIndex?: number;
   title: string;
   startPly: number;
   endPly: number;
@@ -381,6 +384,7 @@ export interface PlaylistGameItem {
   clipStartPly?: number;
   clipEndPly?: number;
   chapterNote?: string;
+  roundLabel?: string;
 }
 
 export interface VideoSettings {
@@ -451,9 +455,17 @@ export interface VideoSettings {
   exportQuality?: 'fast' | 'standard' | 'high';
   cleanFocusMode?: boolean;
   moveAnnotations?: Record<number, VideoMoveAnnotation>;
-  // Multi-Game Video Compilation
+  // Multi-Game & Full Tournament Compilation
   playlist?: PlaylistGameItem[];
   chapterDurationSec?: number;
+  showTournamentStandings?: boolean;
+  showLiveTournamentHud?: boolean;
+  postGameResultDurationSec?: number;
+  tournamentStandingsMode?: 'auto' | 'match_duel' | 'leaderboard';
+  tournamentPacingMode?: 'full' | 'climax' | 'fast_opening';
+  // Creator Studio Tools
+  thumbnailPreset?: ThumbnailPresetId;
+  activeBrandPresetId?: string;
   // Viral Video Production Suite
   viralHookEnabled?: boolean;
   viralHookText?: string;
@@ -677,6 +689,7 @@ export interface AppSettings {
   defaultYoutubeSubscribePrompt?: boolean;
   defaultYoutubeSubscribeText?: string;
   defaultShowMoveHistoryRibbon?: boolean;
+  cloudServerUrl?: string;
 }
 
 export interface BatchRenderJob {

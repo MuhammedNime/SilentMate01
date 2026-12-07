@@ -72,6 +72,77 @@ export async function generateAiStoryScript(
   return data.segments;
 }
 
+export async function generateAiTournamentStoryScript(
+  playlist: Array<{ title: string; roundLabel?: string; game: ParsedGame; clipStartPly?: number; clipEndPly?: number }>,
+  settings: VideoSettings,
+  lang: Language,
+  styleMode: CommentaryStyleMode
+): Promise<StoryNarrationSegment[]> {
+  const endpoint = resolveApiUrl('/api/ai-tournament-story');
+
+  const gamesPayload = playlist.slice(0, 14).map((item, idx) => {
+    const g = item.game;
+    const startPly = item.clipStartPly ?? 1;
+    const endPly = item.clipEndPly ?? g.moves.length;
+    const sliceMoves = g.moves.filter((m) => m.ply >= startPly && m.ply <= endPly);
+    const climax =
+      sliceMoves.find((m) => m.isCheckmate) ||
+      sliceMoves.find((m) => m.classification === 'brilliant') ||
+      sliceMoves.find((m) => m.classification === 'blunder') ||
+      sliceMoves.find((m) => m.analysis?.isSacrifice) ||
+      sliceMoves[Math.max(0, Math.floor(sliceMoves.length * 0.72))];
+
+    return {
+      chapterIndex: idx,
+      roundLabel: item.roundLabel || g.headers.Round || String(idx + 1),
+      white: g.headers.White,
+      black: g.headers.Black,
+      whiteElo: g.headers.WhiteElo || '—',
+      blackElo: g.headers.BlackElo || '—',
+      opening: g.openingName,
+      eco: g.eco,
+      result: g.result,
+      startPly: sliceMoves[0]?.ply ?? 1,
+      endPly: sliceMoves[sliceMoves.length - 1]?.ply ?? Math.max(1, g.moves.length),
+      totalPlies: g.moves.length,
+      climaxPly: climax?.ply,
+      climaxSan: climax ? `${climax.moveNumber}${climax.color === 'w' ? '.' : '...'} ${climax.san}` : undefined,
+      climaxIdea:
+        lang === 'ar'
+          ? climax?.analysis?.tacticalIdeaAr || climax?.analysis?.explanationAr
+          : climax?.analysis?.tacticalIdeaEn || climax?.analysis?.explanationEn,
+    };
+  });
+
+  const res = await fetch(endpoint, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({
+      lang,
+      styleMode,
+      tournamentName: settings.tournamentName || settings.videoTitle || 'Chess Tournament',
+      games: gamesPayload,
+    }),
+  });
+
+  const rawText = await res.text();
+  let data: { segments?: StoryNarrationSegment[]; error?: string } = {};
+  try {
+    data = JSON.parse(rawText) as { segments?: StoryNarrationSegment[]; error?: string };
+  } catch {
+    throw new Error(
+      lang === 'ar'
+        ? 'الخادم لم يُرجع استجابة صالحة لتحليل البطولة. تأكد من تشغيل الخادم وإعداد GEMINI_API_KEY.'
+        : 'Server returned a non-JSON response for tournament narration. Verify server and GEMINI_API_KEY.'
+    );
+  }
+  if (!res.ok || !Array.isArray(data.segments) || data.segments.length === 0) {
+    throw new Error(data.error || 'AI tournament story analysis failed.');
+  }
+
+  return data.segments;
+}
+
 /**
  * Measures the exact playback duration of a base64 audio clip (WAV or WebM)
  * so video scenes & moves stay locked in millisecond sync with the narrator.

@@ -249,13 +249,44 @@ export function buildYoutubeChapters(
 
   if (timeline.chapters.length > 1) {
     timeline.chapters.forEach((ch, idx) => {
-      const startSec = idx === 0 ? timeline.introEnd : ch.startSec;
+      const startSec = idx === 0 ? Math.max(1, timeline.introEnd) : ch.startSec;
       list.push({
         timestamp: formatYoutubeChapterTimestamp(startSec),
         label: `${lang === 'ar' ? `المباراة ${idx + 1}` : `Game ${idx + 1}`}: ${ch.title}`,
         sec: startSec,
       });
+
+      const standingCard = timeline.standingsCards.find((s) => s.chapterIndex === idx);
+      if (standingCard && standingCard.startSec - startSec >= 3) {
+        const leader = standingCard.standingsSnapshot[0];
+        list.push({
+          timestamp: formatYoutubeChapterTimestamp(standingCard.startSec),
+          label: leader
+            ? lang === 'ar'
+              ? `نتيجة الجولة ${idx + 1} · المتصدر: ${leader.name.split(',')[0]} (${leader.points})`
+              : `Round ${idx + 1} Standings · Leader: ${leader.name.split(',')[0]} (${leader.points} pts)`
+            : lang === 'ar'
+            ? `نتائج الجولة ${idx + 1}`
+            : `Round ${idx + 1} Results`,
+          sec: standingCard.startSec,
+        });
+      }
     });
+
+    if (timeline.movesEnd > 5 && timeline.totalDuration > timeline.movesEnd + 0.6) {
+      const champ = timeline.finalStandings[0];
+      list.push({
+        timestamp: formatYoutubeChapterTimestamp(timeline.movesEnd),
+        label: champ
+          ? lang === 'ar'
+            ? `الترتيب النهائي والبطل: ${champ.name.split(',')[0]} (${champ.points})`
+            : `Final Standings & Champion: ${champ.name.split(',')[0]} (${champ.points} pts)`
+          : lang === 'ar'
+          ? 'النتائج النهائية والخاتمة'
+          : 'Final Results & Outro',
+        sec: timeline.movesEnd,
+      });
+    }
   } else if (timeline.storyAnchors.length > 0) {
     for (const seg of timeline.storyAnchors) {
       if (seg.phase === 'intro' || seg.startSec < 2) continue;
@@ -326,8 +357,10 @@ export function buildYoutubeChapters(
   // Deduplicate timestamps cleanly (YouTube requires strictly ascending timestamps starting at 00:00)
   const deduped: Array<{ timestamp: string; label: string; sec: number }> = [];
   for (const item of list.sort((a, b) => a.sec - b.sec)) {
-    if (deduped.length === 0 || item.timestamp !== deduped[deduped.length - 1].timestamp) {
-      deduped.push(item);
+    const floorSec = Math.max(0, Math.floor(item.sec));
+    const ts = formatYoutubeChapterTimestamp(floorSec);
+    if (deduped.length === 0 || (floorSec > deduped[deduped.length - 1].sec && ts !== deduped[deduped.length - 1].timestamp)) {
+      deduped.push({ timestamp: ts, label: item.label, sec: floorSec });
     }
   }
   return deduped;

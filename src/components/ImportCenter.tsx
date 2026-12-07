@@ -1,4 +1,4 @@
-import React, { useEffect, useMemo, useState } from 'react';
+import React, { useEffect, useMemo, useRef, useState } from 'react';
 import {
   BookmarkCheck,
   BookmarkPlus,
@@ -29,7 +29,9 @@ import {
   DEFAULT_GM_WATCHLIST,
   QUICK_SMART_REQUESTS,
   fetchBroadcastRoundGames,
+  fetchBroadcastTournamentGames,
   fetchLiveBroadcasts,
+  fetchRecentFinishedMatches,
   runSmartChessSearch,
   syncWatchlistPlayers,
 } from '../services/chessDiscoveryService';
@@ -70,7 +72,12 @@ interface ImportCenterProps {
   onSaveDiscoveredGame?: (item: DiscoveredGameResult) => Promise<void>;
   onOneClickRecapGame?: (game: ParsedGame) => void;
   onLoadIntoStudio: (game: ParsedGame) => void;
-  onLoadPlaylistIntoStudio: (games: ParsedGame[], seriesTitle?: string) => void;
+  onLoadPlaylistIntoStudio: (
+    games: ParsedGame[],
+    seriesTitle?: string,
+    options?: { climaxOnly?: boolean; pacingMode?: 'full' | 'climax' | 'fast_opening' }
+  ) => void;
+  onSendGamesToBatchQueue?: (games: ParsedGame[], seriesTitle?: string) => void;
   onLoadIntoAnalyzer: (game: ParsedGame) => void;
 }
 
@@ -113,6 +120,7 @@ export const ImportCenter: React.FC<ImportCenterProps> = ({
   onOneClickRecapGame,
   onLoadIntoStudio,
   onLoadPlaylistIntoStudio,
+  onSendGamesToBatchQueue,
   onLoadIntoAnalyzer,
 }) => {
   const [mode, setMode] = useState<ImportMode>('smart');
@@ -153,6 +161,18 @@ export const ImportCenter: React.FC<ImportCenterProps> = ({
   const [watchSyncing, setWatchSyncing] = useState(false);
   const [localProfiles, setLocalProfiles] = useState<SyncedPlayerProfile[]>([]);
   const [localSavedSet, setLocalSavedSet] = useState<Set<string>>(() => new Set());
+  const [selectedDiscoveredIds, setSelectedDiscoveredIds] = useState<Set<string>>(() => new Set());
+  const resultsSectionRef = useRef<HTMLDivElement | null>(null);
+
+  useEffect(() => {
+    setSelectedDiscoveredIds(new Set());
+  }, [discoveredGames]);
+
+  const scrollToResultsOnMobile = () => {
+    setTimeout(() => {
+      resultsSectionRef.current?.scrollIntoView({ behavior: 'smooth', block: 'start' });
+    }, 80);
+  };
 
   const pgnValidation = useMemo(() => parsePgnOrFen(pgnText), [pgnText]);
   const pastedMultiGames = useMemo(() => {
@@ -178,7 +198,7 @@ export const ImportCenter: React.FC<ImportCenterProps> = ({
     return discoveredGames;
   }, [discoveredGames, sortMode]);
 
-  // Load initial live broadcasts & featured matches when entering Smart tab
+  // Load initial live broadcasts & featured GM matches when entering Smart tab
   useEffect(() => {
     if (mode !== 'smart') return;
     if (broadcasts.length === 0 && !broadcastsLoading) {
@@ -187,6 +207,29 @@ export const ImportCenter: React.FC<ImportCenterProps> = ({
         .then((tours) => setBroadcasts(tours))
         .catch(() => {})
         .finally(() => setBroadcastsLoading(false));
+    }
+    if (discoveredGames.length === 0 && !smartLoading && !smartQuery.trim()) {
+      setSmartLoading(true);
+      fetchRecentFinishedMatches({
+        watchlist:
+          watchlist.length > 0
+            ? watchlist.map((w) => ({ platform: w.platform, username: w.username }))
+            : DEFAULT_GM_WATCHLIST.map((d) => ({ platform: d.platform, username: d.username })),
+        minElo: 2500,
+        lang,
+      })
+        .then((games) => {
+          if (games.length > 0) {
+            setDiscoveredGames(games);
+            setDetectedHint(
+              lang === 'ar'
+                ? 'أحدث مباريات البطولات العالمية والأساتذة'
+                : 'Latest SuperGM Broadcasts & Tracked Stars'
+            );
+          }
+        })
+        .catch(() => {})
+        .finally(() => setSmartLoading(false));
     }
   }, [mode, broadcasts.length, broadcastsLoading]);
 
@@ -230,6 +273,8 @@ export const ImportCenter: React.FC<ImportCenterProps> = ({
             ? 'لم نجد مباريات مطابقة تماماً لهذه الشروط. جرّب تخفيف فلتر التصنيف أو كتابة اسم اللاعب.'
             : 'No games matched these exact filters. Try lowering the min ELO or broadening your query.'
         );
+      } else {
+        scrollToResultsOnMobile();
       }
     } catch (err) {
       setSmartError(err instanceof Error ? err.message : 'Smart search failed.');
@@ -251,8 +296,42 @@ export const ImportCenter: React.FC<ImportCenterProps> = ({
       const games = await fetchBroadcastRoundGames(roundId, tourName);
       setDiscoveredGames(games);
       setDetectedHint(`${tourName}${roundName ? ` · ${roundName}` : ''} (${games.length})`);
+      if (games.length > 0) {
+        scrollToResultsOnMobile();
+      } else {
+        setSmartError(
+          lang === 'ar'
+            ? 'لم تبدأ النقلات في هذه الجولة بعد أو لم تُسجَّل مبارياتها حتى الآن.'
+            : 'No moves recorded in this round yet.'
+        );
+      }
     } catch (err) {
       setSmartError(err instanceof Error ? err.message : 'Could not fetch round PGNs.');
+    } finally {
+      setSmartLoading(false);
+    }
+  };
+
+  const handleLoadBroadcastTournament = async (tourId: string, tourName: string) => {
+    setActiveRoundId(tourId);
+    setActiveRoundMeta({ tourName, roundName: '' });
+    setSmartLoading(true);
+    setSmartError(null);
+    try {
+      const games = await fetchBroadcastTournamentGames(tourId, tourName, 80);
+      setDiscoveredGames(games);
+      setDetectedHint(`${tourName} (${games.length})`);
+      if (games.length > 0) {
+        scrollToResultsOnMobile();
+      } else {
+        setSmartError(
+          lang === 'ar'
+            ? 'لا توجد مباريات متاحة في هذه البطولة بعد.'
+            : 'No games available in this tournament yet.'
+        );
+      }
+    } catch (err) {
+      setSmartError(err instanceof Error ? err.message : 'Could not fetch broadcast games.');
     } finally {
       setSmartLoading(false);
     }
@@ -361,31 +440,59 @@ export const ImportCenter: React.FC<ImportCenterProps> = ({
   };
 
   const handleProfileImport = async () => {
-    if (!profileUser.trim()) return;
+    const cleanUser = profileUser.trim();
+    if (!cleanUser) return;
     setProfileLoading(true);
     setProfileError(null);
     try {
-      const res = await fetch(resolveApiUrl('/api/import-profile'), {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({
-          platform: profilePlatform,
-          username: profileUser.trim(),
-          max: 12,
-        }),
-      });
-      const rawText = await res.text();
-      let data: { games?: RemoteProfileGame[]; error?: string } = {};
+      let importedGames: RemoteProfileGame[] = [];
+      let serverFailed = false;
       try {
-        data = JSON.parse(rawText) as { games?: RemoteProfileGame[]; error?: string };
+        const res = await fetch(resolveApiUrl('/api/import-profile'), {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({
+            platform: profilePlatform,
+            username: cleanUser,
+            max: 12,
+          }),
+          signal: AbortSignal.timeout(12000),
+        });
+        const rawText = await res.text();
+        const data = JSON.parse(rawText) as { games?: RemoteProfileGame[]; error?: string };
+        if (res.ok) {
+          importedGames = data.games || [];
+        } else {
+          serverFailed = true;
+        }
       } catch {
-        throw new Error('Server returned an unexpected response while fetching profile games.');
+        serverFailed = true;
       }
-      if (!res.ok) {
-        throw new Error(data.error || 'Could not fetch player games');
+
+      if (serverFailed || importedGames.length === 0) {
+        const direct = await syncWatchlistPlayers(
+          [{ platform: profilePlatform, username: cleanUser }],
+          12
+        );
+        if (direct.games.length > 0) {
+          importedGames = direct.games.map((g) => ({
+            id: g.id,
+            white: g.white,
+            black: g.black,
+            whiteRating: g.whiteElo > 0 ? String(g.whiteElo) : '?',
+            blackRating: g.blackElo > 0 ? String(g.blackElo) : '?',
+            result: g.result,
+            date: g.date,
+            opening: g.opening,
+            speed: g.tags[0] || profilePlatform,
+            url: g.url || '',
+            pgn: g.pgn,
+          }));
+        }
       }
-      setProfileGames(data.games || []);
-      if ((data.games || []).length === 0) {
+
+      setProfileGames(importedGames);
+      if (importedGames.length === 0) {
         setProfileError(
           lang === 'ar'
             ? 'لم يتم العثور على مباريات عامة لهذا الحساب.'
@@ -698,71 +805,125 @@ export const ImportCenter: React.FC<ImportCenterProps> = ({
                 </button>
               </div>
 
-              <div className="space-y-2 max-h-64 overflow-y-auto pe-1">
-                {broadcasts.slice(0, 8).map((tour) => (
-                  <div
-                    key={tour.id}
-                    className="rounded-xl bg-[#0B0D11] border border-white/8 p-3 space-y-2"
-                  >
-                    <div className="flex items-center justify-between gap-2">
-                      <p className="text-xs font-bold text-white truncate">{tour.name}</p>
-                      {tour.ongoing && (
-                        <span className="px-1.5 py-0.5 rounded bg-rose-500/20 text-rose-300 text-[10px] font-bold shrink-0">
-                          LIVE
-                        </span>
-                      )}
-                    </div>
-                    <div className="flex flex-wrap items-center justify-between gap-1.5">
-                      <div className="flex flex-wrap gap-1.5">
-                        {tour.rounds.slice(-4).map((r) => (
-                          <button
-                            key={r.id}
-                            type="button"
-                            onClick={() => handleLoadBroadcastRound(r.id, tour.name, r.name)}
-                            className={`px-2.5 py-1 rounded text-[10px] font-semibold cursor-pointer transition-colors ${
-                              activeRoundId === r.id
-                                ? 'bg-[#D4A853] text-[#0B0D11]'
-                                : 'bg-white/8 hover:bg-white/15 text-gray-200'
-                            }`}
-                          >
-                            {r.name}
-                          </button>
-                        ))}
+              <div className="space-y-2 max-h-72 overflow-y-auto pe-1">
+                {broadcasts.slice(0, 8).map((tour) => {
+                  const liveRounds = tour.rounds.filter((r) => r.ongoing);
+                  const finishedRounds = tour.rounds.filter((r) => r.finished && !r.ongoing);
+                  const playedOrLive = [...liveRounds, ...[...finishedRounds].reverse()];
+                  const hasOnlyUpcoming = playedOrLive.length === 0 && tour.rounds.length > 0;
+                  const visibleRounds = (playedOrLive.length > 0 ? playedOrLive : tour.rounds).slice(0, 5);
+                  const targetRound =
+                    tour.rounds.find((r) => r.id === activeRoundId) ||
+                    [...tour.rounds].reverse().find((r) => r.finished) ||
+                    tour.rounds.find((r) => r.ongoing) ||
+                    tour.rounds[0];
+
+                  return (
+                    <div
+                      key={tour.id}
+                      className="rounded-xl bg-[#0B0D11] border border-white/8 p-3 space-y-2"
+                    >
+                      <div className="flex items-start justify-between gap-2">
+                        <div className="min-w-0">
+                          <p className="text-xs font-bold text-white truncate">{tour.name}</p>
+                          {tour.description && (
+                            <p className="text-[10px] text-gray-400 truncate mt-0.5">
+                              {tour.description}
+                            </p>
+                          )}
+                        </div>
+                        {tour.ongoing && (
+                          <span className="px-1.5 py-0.5 rounded bg-rose-500/20 text-rose-300 text-[10px] font-bold shrink-0">
+                            LIVE
+                          </span>
+                        )}
                       </div>
-                      {(() => {
-                        const targetRound =
-                          tour.rounds.find((r) => r.id === activeRoundId) ||
-                          [...tour.rounds].reverse().find((r) => r.finished) ||
-                          tour.rounds[tour.rounds.length - 1];
-                        if (!targetRound) return null;
-                        const busy = recapLoadingRoundId === targetRound.id;
-                        return (
-                          <button
-                            type="button"
-                            disabled={busy}
-                            onClick={() =>
-                              handleGenerateTournamentRoundRecap(
-                                targetRound.id,
-                                tour.name,
-                                targetRound.name
-                              )
-                            }
-                            className="inline-flex items-center gap-1 px-2.5 py-1 rounded bg-emerald-500/20 hover:bg-emerald-500/30 border border-emerald-500/35 text-emerald-300 text-[10px] font-bold cursor-pointer disabled:opacity-50"
-                          >
-                            <Sparkles className="w-3 h-3" />
-                            <span>
-                              {busy
-                                ? '...'
-                                : lang === 'ar'
-                                ? 'ملخص الجولة'
-                                : 'Round Recap'}
-                            </span>
-                          </button>
-                        );
-                      })()}
+                      <div className="flex flex-wrap items-center justify-between gap-1.5">
+                        <div className="flex flex-wrap gap-1.5">
+                          {visibleRounds.length > 0 ? (
+                            <>
+                              {visibleRounds.map((r) => {
+                                const isActive = activeRoundId === r.id;
+                                const isLiveRound = Boolean(r.ongoing);
+                                return (
+                                  <button
+                                    key={r.id}
+                                    type="button"
+                                    onClick={() => handleLoadBroadcastRound(r.id, tour.name, r.name)}
+                                    className={`inline-flex items-center gap-1 px-2.5 py-1 rounded text-[10px] font-semibold cursor-pointer transition-colors ${
+                                      isActive
+                                        ? 'bg-[#D4A853] text-[#0B0D11]'
+                                        : isLiveRound
+                                        ? 'bg-rose-500/20 hover:bg-rose-500/30 border border-rose-500/40 text-rose-200'
+                                        : 'bg-white/8 hover:bg-white/15 text-gray-200'
+                                    }`}
+                                  >
+                                    {isLiveRound && (
+                                      <span className="w-1.5 h-1.5 rounded-full bg-rose-400 animate-pulse" />
+                                    )}
+                                    <span>{r.name}</span>
+                                    {hasOnlyUpcoming && (
+                                      <span className="text-[9px] text-gray-400">
+                                        {lang === 'ar' ? '· قادم' : '· Soon'}
+                                      </span>
+                                    )}
+                                  </button>
+                                );
+                              })}
+                              {playedOrLive.length > 1 && (
+                                <button
+                                  type="button"
+                                  onClick={() => handleLoadBroadcastTournament(tour.id, tour.name)}
+                                  className={`px-2.5 py-1 rounded text-[10px] font-semibold cursor-pointer transition-colors ${
+                                    activeRoundId === tour.id
+                                      ? 'bg-[#D4A853] text-[#0B0D11]'
+                                      : 'bg-white/5 hover:bg-white/15 border border-white/10 text-gray-300'
+                                  }`}
+                                >
+                                  {lang === 'ar' ? 'كل الجولات' : 'All Games'}
+                                </button>
+                              )}
+                            </>
+                          ) : (
+                            <button
+                              type="button"
+                              onClick={() => handleLoadBroadcastTournament(tour.id, tour.name)}
+                              className="px-2.5 py-1 rounded text-[10px] font-semibold cursor-pointer bg-white/8 hover:bg-white/15 text-gray-200"
+                            >
+                              {lang === 'ar' ? 'جلب مباريات البطولة' : 'Load Tournament'}
+                            </button>
+                          )}
+                        </div>
+                        {targetRound && !hasOnlyUpcoming && (() => {
+                          const busy = recapLoadingRoundId === targetRound.id;
+                          return (
+                            <button
+                              type="button"
+                              disabled={busy}
+                              onClick={() =>
+                                handleGenerateTournamentRoundRecap(
+                                  targetRound.id,
+                                  tour.name,
+                                  targetRound.name
+                                )
+                              }
+                              className="inline-flex items-center gap-1 px-2.5 py-1 rounded bg-emerald-500/20 hover:bg-emerald-500/30 border border-emerald-500/35 text-emerald-300 text-[10px] font-bold cursor-pointer disabled:opacity-50"
+                            >
+                              <Sparkles className="w-3 h-3" />
+                              <span>
+                                {busy
+                                  ? '...'
+                                  : lang === 'ar'
+                                  ? 'ملخص الجولة'
+                                  : 'Round Recap'}
+                              </span>
+                            </button>
+                          );
+                        })()}
+                      </div>
                     </div>
-                  </div>
-                ))}
+                  );
+                })}
                 {broadcasts.length === 0 && !broadcastsLoading && (
                   <p className="text-xs text-gray-500 py-4 text-center">
                     {lang === 'ar'
@@ -879,54 +1040,163 @@ export const ImportCenter: React.FC<ImportCenterProps> = ({
           </div>
 
           {/* Discovered Games Results */}
-          {sortedDiscoveredGames.length > 0 && (
-            <div className="space-y-3">
-              <div className="flex flex-wrap items-center justify-between gap-3 rounded-xl bg-[#12151C] border border-[#D4A853]/30 p-3.5">
-                <div className="flex flex-wrap items-center gap-2.5">
-                  <p className="text-xs font-bold text-white">
-                    {lang === 'ar'
-                      ? `تم العثور على ${sortedDiscoveredGames.length} مباراة`
-                      : `${sortedDiscoveredGames.length} Games Discovered`}
-                  </p>
+          {sortedDiscoveredGames.length > 0 && (() => {
+            const targetDiscovered =
+              selectedDiscoveredIds.size > 0
+                ? sortedDiscoveredGames.filter((dg) => selectedDiscoveredIds.has(dg.id))
+                : sortedDiscoveredGames;
+            const buildParsedSelection = (maxItems: number): ParsedGame[] =>
+              targetDiscovered
+                .slice(0, maxItems)
+                .map((dg) => parsePgnOrFen(dg.pgn).game)
+                .filter((g): g is ParsedGame => Boolean(g));
+            const tournamentTitle =
+              activeRoundMeta?.tourName ||
+              detectedHint ||
+              (lang === 'ar' ? `تحليل البطولة (${targetDiscovered.length} مباريات)` : `Tournament (${targetDiscovered.length} Games)`);
+
+            return (
+            <div ref={resultsSectionRef} className="space-y-3 scroll-mt-4">
+              <div className="rounded-xl bg-[#12151C] border border-[#D4A853]/30 p-3.5 space-y-3">
+                <div className="flex flex-wrap items-center justify-between gap-2.5">
+                  <div className="flex flex-wrap items-center gap-2">
+                    <p className="text-xs font-bold text-white">
+                      {lang === 'ar'
+                        ? `تم العثور على ${sortedDiscoveredGames.length} مباراة`
+                        : `${sortedDiscoveredGames.length} Games Discovered`}
+                      {selectedDiscoveredIds.size > 0 && (
+                        <span className="ms-1.5 text-[#D4A853]">
+                          ({lang === 'ar' ? `محدد: ${selectedDiscoveredIds.size}` : `${selectedDiscoveredIds.size} selected`})
+                        </span>
+                      )}
+                    </p>
+                    <button
+                      type="button"
+                      onClick={() =>
+                        setSortMode((prev) => (prev === 'drama' ? 'relevance' : 'drama'))
+                      }
+                      className={`inline-flex items-center gap-1 px-2.5 py-1 rounded-lg border text-[11px] font-semibold cursor-pointer ${
+                        sortMode === 'drama'
+                          ? 'bg-orange-500/20 border-orange-500/40 text-orange-300'
+                          : 'bg-[#0B0D11] border-white/12 text-gray-300'
+                      }`}
+                    >
+                      <Flame className="w-3 h-3" />
+                      <span>
+                        {lang === 'ar'
+                          ? sortMode === 'drama'
+                            ? 'مرتبة حسب الإثارة 🔥'
+                            : 'ترتيب حسب الإثارة'
+                          : sortMode === 'drama'
+                          ? 'Sorted by Drama 🔥'
+                          : 'Sort by Drama'}
+                      </span>
+                    </button>
+                  </div>
+
+                  {/* Quick multi-select controls */}
+                  <div className="flex flex-wrap items-center gap-1.5">
+                    <button
+                      type="button"
+                      onClick={() =>
+                        setSelectedDiscoveredIds(
+                          new Set(sortedDiscoveredGames.slice(0, 24).map((g) => g.id))
+                        )
+                      }
+                      className="px-2 py-1 rounded-lg bg-[#0B0D11] hover:bg-white/10 border border-white/12 text-[10px] font-semibold text-gray-200 cursor-pointer"
+                    >
+                      {lang === 'ar' ? 'تحديد الكل (حتى 24)' : 'Select All (up to 24)'}
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() =>
+                        setSelectedDiscoveredIds(
+                          new Set(
+                            sortedDiscoveredGames
+                              .filter((g) => g.result === '1-0' || g.result === '0-1')
+                              .slice(0, 24)
+                              .map((g) => g.id)
+                          )
+                        )
+                      }
+                      className="px-2 py-1 rounded-lg bg-[#0B0D11] hover:bg-white/10 border border-white/12 text-[10px] font-semibold text-emerald-300 cursor-pointer"
+                    >
+                      {lang === 'ar' ? 'الحاسمة فقط (1-0 / 0-1)' : 'Decisive Only'}
+                    </button>
+                    {selectedDiscoveredIds.size > 0 && (
+                      <button
+                        type="button"
+                        onClick={() => setSelectedDiscoveredIds(new Set())}
+                        className="px-2 py-1 rounded-lg bg-red-500/15 hover:bg-red-500/25 text-[10px] font-semibold text-red-300 cursor-pointer"
+                      >
+                        {lang === 'ar' ? 'إلغاء التحديد' : 'Clear'}
+                      </button>
+                    )}
+                  </div>
+                </div>
+
+                {/* Rich Multi-Game Tournament Actions */}
+                <div className="flex flex-wrap items-center gap-2 pt-1 border-t border-white/8">
                   <button
                     type="button"
-                    onClick={() =>
-                      setSortMode((prev) => (prev === 'drama' ? 'relevance' : 'drama'))
-                    }
-                    className={`inline-flex items-center gap-1 px-2.5 py-1 rounded-lg border text-[11px] font-semibold cursor-pointer ${
-                      sortMode === 'drama'
-                        ? 'bg-orange-500/20 border-orange-500/40 text-orange-300'
-                        : 'bg-[#0B0D11] border-white/12 text-gray-300'
-                    }`}
+                    onClick={() => {
+                      const parsed = buildParsedSelection(24);
+                      if (parsed.length > 0) {
+                        onLoadPlaylistIntoStudio(parsed, tournamentTitle, {
+                          climaxOnly: true,
+                          pacingMode: 'climax',
+                        });
+                      }
+                    }}
+                    className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-lg bg-[#D4A853] hover:bg-[#E2BA6A] text-[#0B0D11] text-xs font-bold cursor-pointer"
                   >
-                    <Flame className="w-3 h-3" />
+                    <Trophy className="w-3.5 h-3.5" />
                     <span>
                       {lang === 'ar'
-                        ? sortMode === 'drama'
-                          ? 'مرتبة حسب الإثارة 🔥'
-                          : 'ترتيب حسب الإثارة'
-                        : sortMode === 'drama'
-                        ? 'Sorted by Drama 🔥'
-                        : 'Sort by Drama'}
+                        ? `فيديو البطولة الكامل · ذروة كل مباراة + الترتيب (${Math.min(24, targetDiscovered.length)})`
+                        : `Full Tournament · Climax + Standings (${Math.min(24, targetDiscovered.length)})`}
                     </span>
                   </button>
-                </div>
-                <div className="flex flex-wrap items-center gap-2">
+
+                  <button
+                    type="button"
+                    onClick={() => {
+                      const parsed = buildParsedSelection(16);
+                      if (parsed.length > 0) {
+                        onLoadPlaylistIntoStudio(parsed, tournamentTitle, {
+                          climaxOnly: false,
+                          pacingMode: 'fast_opening',
+                        });
+                      }
+                    }}
+                    className="inline-flex items-center gap-1.5 px-3 py-2 rounded-lg bg-white/10 hover:bg-white/16 border border-white/15 text-white text-xs font-bold cursor-pointer"
+                  >
+                    <Layers className="w-3.5 h-3.5 text-[#D4A853]" />
+                    <span>
+                      {lang === 'ar'
+                        ? `جميع النقلات + الترتيب (${Math.min(16, targetDiscovered.length)})`
+                        : `All Moves + Standings (${Math.min(16, targetDiscovered.length)})`}
+                    </span>
+                  </button>
+
                   <button
                     type="button"
                     onClick={() => {
                       const recap = buildTournamentRoundRecap(
-                        sortedDiscoveredGames,
+                        targetDiscovered,
                         activeRoundMeta?.tourName || detectedHint || 'Chess Highlights',
                         activeRoundMeta?.roundName || '',
                         lang,
                         4
                       );
                       if (recap) {
-                        onLoadPlaylistIntoStudio(recap.playlistGames, recap.summaryHeadline);
+                        onLoadPlaylistIntoStudio(recap.playlistGames, recap.summaryHeadline, {
+                          climaxOnly: false,
+                          pacingMode: 'fast_opening',
+                        });
                       }
                     }}
-                    className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-lg bg-emerald-500/20 hover:bg-emerald-500/30 border border-emerald-500/40 text-emerald-300 text-xs font-bold cursor-pointer"
+                    className="inline-flex items-center gap-1.5 px-3 py-2 rounded-lg bg-emerald-500/20 hover:bg-emerald-500/30 border border-emerald-500/40 text-emerald-300 text-xs font-bold cursor-pointer"
                   >
                     <Sparkles className="w-3.5 h-3.5" />
                     <span>
@@ -935,43 +1205,59 @@ export const ImportCenter: React.FC<ImportCenterProps> = ({
                         : 'Top 4 Drama Recap'}
                     </span>
                   </button>
-                  <button
-                    type="button"
-                    onClick={() => {
-                      const parsedAll = sortedDiscoveredGames
-                        .slice(0, 8)
-                        .map((dg) => parsePgnOrFen(dg.pgn).game)
-                        .filter((g): g is ParsedGame => Boolean(g));
-                      if (parsedAll.length > 0) {
-                        onLoadPlaylistIntoStudio(
-                          parsedAll,
-                          detectedHint || `Top ${parsedAll.length} Chess Games`
-                        );
-                      }
-                    }}
-                    className="inline-flex items-center gap-1.5 px-4 py-2 rounded-lg bg-[#D4A853] hover:bg-[#E2BA6A] text-[#0B0D11] text-xs font-bold cursor-pointer"
-                  >
-                    <Layers className="w-3.5 h-3.5" />
-                    <span>
-                      {lang === 'ar'
-                        ? 'صناعة فيديو مجمع (حتى 8 مباريات)'
-                        : 'Make Compilation Video (Up to 8)'}
-                    </span>
-                  </button>
+
+                  {onSendGamesToBatchQueue && (
+                    <button
+                      type="button"
+                      onClick={() => {
+                        const parsed = buildParsedSelection(16);
+                        if (parsed.length > 0) {
+                          onSendGamesToBatchQueue(parsed, tournamentTitle);
+                        }
+                      }}
+                      className="inline-flex items-center gap-1.5 px-3 py-2 rounded-lg bg-indigo-500/20 hover:bg-indigo-500/30 border border-indigo-500/40 text-indigo-200 text-xs font-bold cursor-pointer"
+                    >
+                      <Clapperboard className="w-3.5 h-3.5" />
+                      <span>
+                        {lang === 'ar'
+                          ? `إرسال لطابور الفيديوهات المنفصلة (${Math.min(16, targetDiscovered.length)})`
+                          : `Send to Separate Video Queue (${Math.min(16, targetDiscovered.length)})`}
+                      </span>
+                    </button>
+                  )}
                 </div>
               </div>
 
               <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-4">
                 {sortedDiscoveredGames.map((item) => {
                   const isSaved = savedGameIds?.has(item.id) || localSavedSet.has(item.id);
+                  const isChecked = selectedDiscoveredIds.has(item.id);
                   return (
                     <div
                       key={item.id}
-                      className="rounded-xl border border-white/10 bg-[#12151C] p-4 flex flex-col justify-between gap-3"
+                      className={`rounded-xl border p-4 flex flex-col justify-between gap-3 transition-colors ${
+                        isChecked
+                          ? 'border-[#D4A853] bg-[#D4A853]/8'
+                          : 'border-white/10 bg-[#12151C]'
+                      }`}
                     >
                       <div className="space-y-1.5">
                         <div className="flex items-center justify-between gap-2 text-[10px] font-mono">
                           <div className="flex items-center gap-1.5">
+                            <input
+                              type="checkbox"
+                              checked={isChecked}
+                              onChange={(e) => {
+                                setSelectedDiscoveredIds((prev) => {
+                                  const next = new Set(prev);
+                                  if (e.target.checked) next.add(item.id);
+                                  else next.delete(item.id);
+                                  return next;
+                                });
+                              }}
+                              aria-label={item.title}
+                              className="w-3.5 h-3.5 accent-[#D4A853] cursor-pointer"
+                            />
                             <span className="px-2 py-0.5 rounded bg-white/8 text-[#D4A853]">
                               {item.source.replace('_', ' ')} · {item.year}
                             </span>
@@ -1064,7 +1350,8 @@ export const ImportCenter: React.FC<ImportCenterProps> = ({
                 })}
               </div>
             </div>
-          )}
+            );
+          })()}
         </div>
       )}
 

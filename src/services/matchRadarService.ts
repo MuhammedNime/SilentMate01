@@ -16,7 +16,7 @@ const ALERTS_STORAGE_KEY = 'silentmate_radar_alerts_v1';
 const NOTIF_CHANNEL_ID = 'silentmate_match_radar';
 
 export function getDefaultAlertPlayersString(): string {
-  return 'Gukesh, Abdusattorov, Carlsen, Firouzja, Nakamura, Caruana';
+  return 'Gukesh, Sindarov, Abdusattorov, Carlsen, Firouzja, Nakamura, Caruana, Praggnanandhaa, Erigaisi';
 }
 
 export function loadSeenMatchIds(): Set<string> {
@@ -75,17 +75,21 @@ export async function getNotificationPermissionState(): Promise<'granted' | 'den
   return Notification.permission === 'default' ? 'prompt' : Notification.permission;
 }
 
+async function ensureNativeNotificationChannel(): Promise<void> {
+  if (!isNativeAndroid() || !Capacitor.isPluginAvailable('LocalNotifications')) return;
+  await LocalNotifications.createChannel({
+    id: NOTIF_CHANNEL_ID,
+    name: 'SilentMate Live Match Alerts',
+    description: 'Instant alerts when important grandmaster matches finish',
+    importance: 4,
+    visibility: 1,
+  }).catch(() => {});
+}
+
 export async function requestMatchNotificationPermission(): Promise<boolean> {
   if (isNativeAndroid() && Capacitor.isPluginAvailable('LocalNotifications')) {
     try {
-      await LocalNotifications.createChannel({
-        id: NOTIF_CHANNEL_ID,
-        name: 'SilentMate Live Match Alerts',
-        description: 'Instant alerts when important grandmaster matches finish',
-        importance: 4,
-        visibility: 1,
-      }).catch(() => {});
-
+      await ensureNativeNotificationChannel();
       const res = await LocalNotifications.requestPermissions();
       return res.display === 'granted';
     } catch {
@@ -122,11 +126,15 @@ export async function dispatchOsMatchNotification(
 
   if (isNativeAndroid() && Capacitor.isPluginAvailable('LocalNotifications')) {
     try {
+      await ensureNativeNotificationChannel();
       const perm = await LocalNotifications.checkPermissions();
       if (perm.display === 'granted') {
-        const numericId = Math.abs(
-          Array.from(alert.id).reduce((acc, ch) => (acc * 31 + ch.charCodeAt(0)) | 0, 7)
-        ) % 2_000_000_000;
+        const numericId =
+          (Math.abs(
+            Array.from(alert.id).reduce((acc, ch) => (acc * 31 + ch.charCodeAt(0)) | 0, 7)
+          ) %
+            2_000_000_000) ||
+          1;
         await LocalNotifications.schedule({
           notifications: [
             {
@@ -135,7 +143,6 @@ export async function dispatchOsMatchNotification(
               body,
               channelId: NOTIF_CHANNEL_ID,
               extra: { alertId: alert.id, gameId: alert.game.id },
-              schedule: { at: new Date(Date.now() + 250) },
             },
           ],
         });
@@ -219,7 +226,7 @@ export function detectNewMatchAlerts(
     ])
   );
 
-  const newAlerts: MatchAlertItem[] = [];
+  const rankedCandidates: Array<{ alert: MatchAlertItem; priority: number }> = [];
   const existingMap = new Map(existingAlerts.map((a) => [a.id, a]));
 
   for (const game of finishedGames) {
@@ -246,19 +253,33 @@ export function detectNewMatchAlerts(
       if (game.avgElo > 0) reasonParts.push(`ELO ${game.avgElo}`);
       reasonParts.push(`🔥 ${drama.score}/100`);
 
-      newAlerts.push({
+      const alertItem: MatchAlertItem = {
         id: alertId,
         game: { ...game, dramaScore: drama.score, dramaBadges: drama.badges },
         dramaScore: drama.score,
         dramaBadges: drama.badges,
         reason: reasonParts.join(' · '),
         createdAt: Date.now(),
-        seen: isFirstScan && Boolean(opts?.suppressFirstRunOsPopups),
-      });
+        seen: false,
+      };
+      const priority = (playerMatched ? 40 : 0) + drama.score + (game.avgElo >= 2700 ? 15 : 0);
+      rankedCandidates.push({ alert: alertItem, priority });
     } else {
       seenIds.add(game.id);
     }
   }
+
+  rankedCandidates.sort(
+    (a, b) =>
+      b.alert.game.date.localeCompare(a.alert.game.date) ||
+      (b.priority - a.priority)
+  );
+
+  // On initial scan, keep top 5 highest-priority matches unread so user immediately sees them in Bell & Banner
+  const newAlerts: MatchAlertItem[] = rankedCandidates.map((c, idx) => ({
+    ...c.alert,
+    seen: isFirstScan && idx >= 5,
+  }));
 
   saveSeenMatchIds(seenIds);
 
@@ -269,9 +290,11 @@ export function detectNewMatchAlerts(
   saveStoredAlerts(mergedAlerts);
 
   const shouldNotifyOs =
-    appSettings.matchAlertsEnabled === false || (isFirstScan && opts?.suppressFirstRunOsPopups)
+    appSettings.matchAlertsEnabled === false
       ? []
-      : newAlerts.slice(0, 2);
+      : isFirstScan && opts?.suppressFirstRunOsPopups
+      ? []
+      : newAlerts.slice(0, isFirstScan ? 1 : 2);
 
   return { newAlerts, mergedAlerts, shouldNotifyOs };
 }

@@ -26,6 +26,7 @@ import {
   Pause,
   Play,
   Plus,
+  RefreshCw,
   RotateCcw,
   Scissors,
   Shuffle,
@@ -34,6 +35,7 @@ import {
   Sparkles,
   Square,
   Trash2,
+  Trophy,
   Upload,
   Volume2,
   VolumeX,
@@ -56,6 +58,7 @@ import {
 import { VIRAL_TRAPS, buildPlaylistFromTraps } from '../data/viralTraps';
 import type { Translations } from '../i18n/translations';
 import {
+  fetchAiServerStatus,
   resolveApiUrl,
   saveAndShareBlob,
   synthesizeSpeechClip,
@@ -63,6 +66,7 @@ import {
 } from '../services/androidNativeService';
 import {
   generateAiStoryScript,
+  generateAiTournamentStoryScript,
   measureAudioDurationSec,
 } from '../services/aiStoryService';
 import { downloadAnnotatedPgn } from '../services/annotatedPgnService';
@@ -98,11 +102,12 @@ import {
   saveBrandPreset,
 } from '../services/storageService';
 import { generateThumbnailDataUrl } from '../services/thumbnailService';
-import { generateChessVideoMp4 } from '../services/videoEncoderService';
+import { estimateVideoRenderMetrics, generateChessVideoMp4 } from '../services/videoEncoderService';
 import {
   buildSmartYoutubeSeoPackage,
   buildSubtitleSrt,
   buildSubtitleVtt,
+  buildYoutubeChapters,
   generateAiYoutubeSeoPackage,
 } from '../services/youtubeExportService';
 import {
@@ -132,6 +137,7 @@ import type {
   RenderProgress,
   SquareTextureStyle,
   StoryNarrationSegment,
+  ThumbnailPresetId,
   VideoMoveAnnotation,
   VideoProject,
   VideoSettings,
@@ -147,6 +153,8 @@ interface VideoStudioProps {
   settings: VideoSettings;
   appSettings: AppSettings;
   autoRecapSignal?: number;
+  batchSeedRequest?: { id: number; games: ParsedGame[]; title?: string } | null;
+  onConsumeBatchSeed?: () => void;
   onGameChange: (game: ParsedGame) => void;
   onSettingsChange: (settings: VideoSettings) => void;
   onProjectSaved: (project: VideoProject) => void;
@@ -183,6 +191,8 @@ export const VideoStudio: React.FC<VideoStudioProps> = ({
   settings,
   appSettings,
   autoRecapSignal = 0,
+  batchSeedRequest = null,
+  onConsumeBatchSeed,
   onGameChange,
   onSettingsChange,
   onProjectSaved,
@@ -221,6 +231,12 @@ export const VideoStudio: React.FC<VideoStudioProps> = ({
   const [voiceProgress, setVoiceProgress] = useState('');
   const [voiceError, setVoiceError] = useState<string | null>(null);
   const [voiceEngineUsed, setVoiceEngineUsed] = useState<'gemini-tts' | 'android-tts' | null>(null);
+  const [aiServerStatus, setAiServerStatus] = useState<{
+    checking: boolean;
+    reachable: boolean;
+    configured: boolean;
+    keyCount: number;
+  }>({ checking: false, reachable: true, configured: true, keyCount: 0 });
   const [recordingTargetKey, setRecordingTargetKey] = useState<string | null>(null);
   const mediaRecorderRef = useRef<MediaRecorder | null>(null);
   const mediaStreamRef = useRef<MediaStream | null>(null);
@@ -274,6 +290,8 @@ export const VideoStudio: React.FC<VideoStudioProps> = ({
   const [batchQueue, setBatchQueue] = useState<BatchRenderJob[]>([]);
   const [batchRunning, setBatchRunning] = useState(false);
   const batchAbortRef = useRef<AbortController | null>(null);
+  const lastBatchSeedIdRef = useRef<number>(0);
+  const [playlistSortMode, setPlaylistSortMode] = useState<'order' | 'drama' | 'decisive'>('order');
   const [noveltyDetecting, setNoveltyDetecting] = useState(false);
   const [noveltyBanner, setNoveltyBanner] = useState<string | null>(null);
 
@@ -283,6 +301,8 @@ export const VideoStudio: React.FC<VideoStudioProps> = ({
   const lastVoiceMoveIdxRef = useRef<string>('');
 
   const timeline = useMemo(() => computeTimeline(game, settings), [game, settings]);
+  const renderEstimate = useMemo(() => estimateVideoRenderMetrics(game, settings), [game, settings]);
+  const youtubeChapters = useMemo(() => buildYoutubeChapters(game, settings, lang), [game, settings, lang]);
   const previewDims = useMemo(() => {
     const out = getOutputDimensions(settings.resolution, settings.aspectRatio);
     const maxPreview = 960;
@@ -376,6 +396,62 @@ export const VideoStudio: React.FC<VideoStudioProps> = ({
   useEffect(() => {
     getAllBrandPresets().then(setBrandPresets).catch(() => {});
   }, []);
+
+  const refreshAiStatus = async () => {
+    setAiServerStatus((prev) => ({ ...prev, checking: true }));
+    const res = await fetchAiServerStatus();
+    setAiServerStatus({
+      checking: false,
+      reachable: res.reachable,
+      configured: res.configured,
+      keyCount: res.keyCount,
+    });
+  };
+
+  useEffect(() => {
+    if (activeTab === 'audio') {
+      void refreshAiStatus();
+    }
+  }, [activeTab]);
+
+  useEffect(() => {
+    if (
+      batchSeedRequest &&
+      batchSeedRequest.id > 0 &&
+      batchSeedRequest.id !== lastBatchSeedIdRef.current &&
+      batchSeedRequest.games.length > 0
+    ) {
+      lastBatchSeedIdRef.current = batchSeedRequest.id;
+      const cur = latestSettingsRef.current;
+      const newJobs: BatchRenderJob[] = batchSeedRequest.games.map((g, idx) => {
+        const roundVal = g.headers.Round && g.headers.Round !== '?' ? ` [R${g.headers.Round}]` : '';
+        return {
+          id: `job_${batchSeedRequest.id}_${idx}_${Math.random().toString(36).slice(2, 6)}`,
+          title: `${g.title}${roundVal} (${cur.aspectRatio})`,
+          game: g,
+          settings: {
+            ...cur,
+            playlist: undefined,
+            moveAnnotations: {},
+            videoTitle: `${g.title}${roundVal}`,
+            whiteName: g.headers.White,
+            blackName: g.headers.Black,
+            whiteRating: g.headers.WhiteElo,
+            blackRating: g.headers.BlackElo,
+            tournamentName: batchSeedRequest.title || g.headers.Event,
+            whiteAvatarUrl: findLocalPlayerPortrait(g.headers.White)?.imageUrl,
+            blackAvatarUrl: findLocalPlayerPortrait(g.headers.Black)?.imageUrl,
+            clipStartPly: undefined,
+            clipEndPly: undefined,
+          },
+          status: 'queued',
+          progressPct: 0,
+        };
+      });
+      setBatchQueue((prev) => [...prev, ...newJobs]);
+      onConsumeBatchSeed?.();
+    }
+  }, [batchSeedRequest]);
 
   // Draw preview frame whenever time, game, or settings change
   useEffect(() => {
@@ -661,6 +737,13 @@ export const VideoStudio: React.FC<VideoStudioProps> = ({
       audioCompressorEnabled: settings.audioCompressorEnabled,
       transitionWhooshEnabled: settings.transitionWhooshEnabled,
       checkmateSubBassEnabled: settings.checkmateSubBassEnabled,
+      showTournamentStandings: settings.showTournamentStandings,
+      showLiveTournamentHud: settings.showLiveTournamentHud,
+      postGameResultDurationSec: settings.postGameResultDurationSec,
+      tournamentStandingsMode: settings.tournamentStandingsMode,
+      tournamentPacingMode: settings.tournamentPacingMode,
+      thumbnailPreset: settings.thumbnailPreset,
+      activeBrandPresetId: settings.activeBrandPresetId,
     });
     onSettingsChange(next);
   };
@@ -978,39 +1061,54 @@ export const VideoStudio: React.FC<VideoStudioProps> = ({
     setVoiceError(null);
 
     try {
+      const playlistItems = settings.playlist || [];
+      const isMultiTournament = playlistItems.length > 1;
       let workingGame = game;
-      const hasAnalyzed = game.moves.some((m) => Boolean(m.analysis));
-      if (!hasAnalyzed) {
-        const engine = new StockfishEngine();
-        try {
-          const analyzed = await analyzeFullGameWithStockfish(
-            engine,
-            game.moves,
-            game.initialFen,
-            Math.min(8, appSettings.stockfishDepth),
-            (ply, total, updatedMoves) => {
-              const pct = Math.round((ply / Math.max(1, total)) * 100);
-              setStoryProgress(`Stockfish ${pct}%`);
-              workingGame = { ...game, moves: updatedMoves };
-              onGameChange(workingGame);
-            }
-          );
-          workingGame = { ...game, moves: analyzed };
-          onGameChange(workingGame);
-        } finally {
-          engine.terminate();
+
+      if (!isMultiTournament) {
+        const hasAnalyzed = game.moves.some((m) => Boolean(m.analysis));
+        if (!hasAnalyzed) {
+          const engine = new StockfishEngine();
+          try {
+            const analyzed = await analyzeFullGameWithStockfish(
+              engine,
+              game.moves,
+              game.initialFen,
+              Math.min(8, appSettings.stockfishDepth),
+              (ply, total, updatedMoves) => {
+                const pct = Math.round((ply / Math.max(1, total)) * 100);
+                setStoryProgress(`Stockfish ${pct}%`);
+                workingGame = { ...game, moves: updatedMoves };
+                onGameChange(workingGame);
+              }
+            );
+            workingGame = { ...game, moves: analyzed };
+            onGameChange(workingGame);
+          } finally {
+            engine.terminate();
+          }
         }
       }
 
-      setStoryProgress(lang === 'ar' ? 'تحليل وتقسيم جميني AI...' : 'Gemini AI segmenting...');
+      setStoryProgress(
+        isMultiTournament
+          ? lang === 'ar'
+            ? `تحليل سيناريو البطولة (${playlistItems.length} مباريات)...`
+            : `Gemini AI tournament script (${playlistItems.length} games)...`
+          : lang === 'ar'
+          ? 'تحليل وتقسيم جميني AI...'
+          : 'Gemini AI segmenting...'
+      );
       const styleMode: CommentaryStyleMode = styleOverride || settings.commentaryStyleMode || 'deep';
-      const segments = await generateAiStoryScript(workingGame, settings, lang, styleMode);
+      const segments = isMultiTournament
+        ? await generateAiTournamentStoryScript(playlistItems, settings, lang, styleMode)
+        : await generateAiStoryScript(workingGame, settings, lang, styleMode);
 
       const nextAnnotations: Record<number, VideoMoveAnnotation> = {
         ...(settings.moveAnnotations || {}),
       };
       for (const seg of segments) {
-        if (seg.startPly >= 1 && seg.startPly === seg.endPly) {
+        if ((seg.chapterIndex ?? 0) === 0 && seg.startPly >= 1 && seg.startPly === seg.endPly) {
           const existing = nextAnnotations[seg.startPly] || {};
           nextAnnotations[seg.startPly] = {
             ...existing,
@@ -1390,9 +1488,12 @@ export const VideoStudio: React.FC<VideoStudioProps> = ({
         audioCompressorEnabled: settings.audioCompressorEnabled,
         transitionWhooshEnabled: settings.transitionWhooshEnabled,
         checkmateSubBassEnabled: settings.checkmateSubBassEnabled,
+        showLiveTournamentHud: settings.showLiveTournamentHud,
+        thumbnailPreset: settings.thumbnailPreset,
       },
     };
     await saveBrandPreset(preset);
+    onSettingsChange({ ...settings, activeBrandPresetId: preset.id });
     setPresetNameInput('');
     setBrandPresets(await getAllBrandPresets());
   };
@@ -1412,6 +1513,7 @@ export const VideoStudio: React.FC<VideoStudioProps> = ({
         highlightPly: thumbClimaxPly === 'auto' ? undefined : thumbClimaxPly,
         headline: thumbHeadline.trim() || undefined,
         aspect: resolvedAspect,
+        preset: settings.thumbnailPreset || 'classic_climax',
       });
       setGeneratedThumbUrl(url);
     } finally {
@@ -2000,6 +2102,158 @@ export const VideoStudio: React.FC<VideoStudioProps> = ({
     setCurrentTime(0);
   };
 
+  const togglePlaylistItemTrim = (index: number) => {
+    if (!settings.playlist || !settings.playlist[index]) return;
+    const item = settings.playlist[index];
+    const isTrimmed = item.clipStartPly !== undefined || item.clipEndPly !== undefined;
+    const next = settings.playlist.map((it, idx) => {
+      if (idx !== index) return it;
+      if (isTrimmed) {
+        return { ...it, clipStartPly: undefined, clipEndPly: undefined };
+      }
+      const clip = pickShortsHighlightByDuration(it.game, 30, settings.moveDurationSec);
+      return { ...it, clipStartPly: clip.startPly, clipEndPly: clip.endPly };
+    });
+    onSettingsChange({ ...settings, playlist: next });
+    setCurrentTime(0);
+  };
+
+  const handleTrimAllPlaylistToClimax = () => {
+    const base = buildSeededPlaylist();
+    if (base.length === 0) return;
+    const next = base.map((it) => {
+      const clip = pickShortsHighlightByDuration(it.game, 30, settings.moveDurationSec);
+      return { ...it, clipStartPly: clip.startPly, clipEndPly: clip.endPly };
+    });
+    onSettingsChange({
+      ...settings,
+      playlist: next,
+      tournamentPacingMode: 'climax',
+      showTournamentStandings: settings.showTournamentStandings ?? true,
+    });
+    setCurrentTime(0);
+  };
+
+  const handleRestoreAllPlaylistFull = () => {
+    if (!settings.playlist) return;
+    const next = settings.playlist.map((it) => ({
+      ...it,
+      clipStartPly: undefined,
+      clipEndPly: undefined,
+    }));
+    onSettingsChange({
+      ...settings,
+      playlist: next,
+      tournamentPacingMode: settings.tournamentPacingMode === 'climax' ? 'fast_opening' : settings.tournamentPacingMode,
+    });
+    setCurrentTime(0);
+  };
+
+  const handleSortPlaylist = (mode: 'order' | 'drama' | 'decisive') => {
+    setPlaylistSortMode(mode);
+    if (!settings.playlist || settings.playlist.length <= 1) return;
+    const next = [...settings.playlist];
+    const scoreItem = (g: ParsedGame) =>
+      g.moves.reduce(
+        (acc, m) =>
+          acc +
+          (m.isCheckmate ? 10 : 0) +
+          (m.isCheck ? 2 : 0) +
+          (m.captured ? 1.5 : 0) +
+          (m.classification === 'brilliant' ? 6 : m.classification === 'blunder' ? 5 : 0),
+        0
+      ) + (g.result === '1-0' || g.result === '0-1' ? 8 : 0);
+
+    if (mode === 'drama') {
+      next.sort((a, b) => scoreItem(b.game) - scoreItem(a.game));
+    } else if (mode === 'decisive') {
+      next.sort((a, b) => {
+        const aDec = a.game.result === '1-0' || a.game.result === '0-1' ? 1 : 0;
+        const bDec = b.game.result === '1-0' || b.game.result === '0-1' ? 1 : 0;
+        if (bDec !== aDec) return bDec - aDec;
+        return scoreItem(b.game) - scoreItem(a.game);
+      });
+    } else {
+      next.sort((a, b) => {
+        const ra = parseInt(a.roundLabel || a.game.headers.Round || '999', 10) || 999;
+        const rb = parseInt(b.roundLabel || b.game.headers.Round || '999', 10) || 999;
+        return ra - rb;
+      });
+    }
+    onSettingsChange({ ...settings, playlist: next });
+    setCurrentTime(0);
+  };
+
+  const handleMultiPgnPlaylistUpload = async (file: File) => {
+    try {
+      const txt = await file.text();
+      const chunks = splitMultiplePgns(txt);
+      const parsedGames: ParsedGame[] = [];
+      for (const ch of chunks.slice(0, 24)) {
+        const res = parsePgnOrFen(ch);
+        if (res.game) parsedGames.push(res.game);
+      }
+      if (parsedGames.length === 0) {
+        setImportError(lang === 'ar' ? 'تعذر استخراج مباريات PGN صالحة من الملف.' : 'No valid PGN games found in file.');
+        return;
+      }
+      const existing = buildSeededPlaylist();
+      const added: PlaylistGameItem[] = parsedGames.map((g, idx) => {
+        const rv = g.headers.Round && g.headers.Round !== '?' ? g.headers.Round : undefined;
+        return {
+          id: `${g.id}_up_${Date.now().toString(36)}_${idx}`,
+          title: g.title,
+          roundLabel: rv,
+          game: g,
+          chapterNote: `${g.headers.Event}${rv ? ` · R${rv}` : ''} · ${g.result}`,
+        };
+      });
+      const combined = [...existing, ...added].slice(0, 24);
+      onSettingsChange({
+        ...settings,
+        playlist: combined,
+        showTournamentStandings: true,
+        postGameResultDurationSec: settings.postGameResultDurationSec ?? 2.8,
+        videoTitle:
+          combined.length > 1
+            ? `${parsedGames[0].headers.Event || file.name.replace(/\.pgn$/i, '')} (${combined.length} Games)`
+            : settings.videoTitle || parsedGames[0].title,
+      });
+      setImportError(null);
+    } catch {
+      setImportError(lang === 'ar' ? 'فشل قراءة ملف PGN.' : 'Failed to read PGN file.');
+    }
+  };
+
+  const handleSplitPlaylistToBatchQueue = () => {
+    const source = buildSeededPlaylist();
+    if (source.length === 0) return;
+    const jobs: BatchRenderJob[] = source.map((item, idx) => ({
+      id: `split_${Date.now()}_${idx}_${Math.random().toString(36).slice(2, 6)}`,
+      title: `${item.title}${item.roundLabel ? ` [R${item.roundLabel}]` : ''} (${settings.aspectRatio})`,
+      game: item.game,
+      settings: {
+        ...settings,
+        playlist: undefined,
+        moveAnnotations: item.moveAnnotations || {},
+        clipStartPly: item.clipStartPly,
+        clipEndPly: item.clipEndPly,
+        videoTitle: item.title,
+        whiteName: item.game.headers.White,
+        blackName: item.game.headers.Black,
+        whiteRating: item.game.headers.WhiteElo,
+        blackRating: item.game.headers.BlackElo,
+        tournamentName: item.game.headers.Event || settings.tournamentName,
+        whiteAvatarUrl: findLocalPlayerPortrait(item.game.headers.White)?.imageUrl,
+        blackAvatarUrl: findLocalPlayerPortrait(item.game.headers.Black)?.imageUrl,
+      },
+      status: 'queued',
+      progressPct: 0,
+    }));
+    setBatchQueue((prev) => [...prev, ...jobs]);
+    triggerHaptic('tap').catch(() => {});
+  };
+
   const handleLoadThreeTrapsPack = () => {
     const { items } = buildPlaylistFromTraps(['legals_trap', 'stafford_gambit', 'englund_gambit']);
     if (items.length === 0) return;
@@ -2133,7 +2387,7 @@ export const VideoStudio: React.FC<VideoStudioProps> = ({
               <h1 className="text-base sm:text-lg font-bold text-white truncate">{t.studio.title}</h1>
               <p className="text-[11px] sm:text-xs text-gray-400 font-mono tabular-nums mt-0.5 break-words">
                 {settings.aspectRatio} · {settings.resolution} · {settings.fps} fps · {t.studio.estimatedDuration}:{' '}
-                {timeline.totalDuration.toFixed(1)}s
+                {timeline.totalDuration.toFixed(1)}s · ~{renderEstimate.estimatedSizeMb} MB
               </p>
             </div>
 
@@ -2377,6 +2631,61 @@ export const VideoStudio: React.FC<VideoStudioProps> = ({
             </div>
           </div>
 
+          {/* Long Tournament Export Safeguard & Estimator */}
+          {!isRendering && renderEstimate.riskLevel !== 'low' && (
+            <div
+              className={`rounded-xl border p-3 text-xs space-y-2 ${
+                renderEstimate.riskLevel === 'high'
+                  ? 'border-amber-500/45 bg-amber-950/25 text-amber-100'
+                  : 'border-white/12 bg-[#0E1117] text-gray-200'
+              }`}
+            >
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <span className="font-bold text-[11px]">
+                  {lang === 'ar'
+                    ? `⚠️ تقدير التصدير: ~${renderEstimate.estimatedSizeMb} MB · ذاكرة ~${renderEstimate.estimatedPeakRamMb} MB RAM`
+                    : `⚠️ Render Estimate: ~${renderEstimate.estimatedSizeMb} MB · Peak ~${renderEstimate.estimatedPeakRamMb} MB RAM`}
+                </span>
+                <span className="font-mono text-[10px] text-amber-300">
+                  {renderEstimate.totalFrames} frames
+                </span>
+              </div>
+              <p className="text-[11px] opacity-90 leading-relaxed">
+                {lang === 'ar' ? renderEstimate.warningsAr[0] : renderEstimate.warningsEn[0]}
+              </p>
+              {renderEstimate.riskLevel === 'high' && (
+                <div className="flex flex-wrap gap-1.5 pt-0.5">
+                  <button
+                    type="button"
+                    onClick={() =>
+                      onSettingsChange({
+                        ...settings,
+                        resolution: '720p',
+                        exportQuality: 'standard',
+                        tournamentPacingMode:
+                          (settings.playlist?.length || 0) > 1 ? 'fast_opening' : settings.tournamentPacingMode,
+                      })
+                    }
+                    className="px-2.5 py-1.5 rounded-lg bg-[#D4A853] hover:bg-[#E2BA6A] text-[#0B0D11] text-[10px] font-bold cursor-pointer"
+                  >
+                    {lang === 'ar'
+                      ? 'تحسين للأجهزة (720p + تسريع الافتتاح)'
+                      : 'Optimize for Mobile (720p + Fast Opening)'}
+                  </button>
+                  {(settings.playlist?.length || 0) > 1 && (
+                    <button
+                      type="button"
+                      onClick={handleSplitPlaylistToBatchQueue}
+                      className="px-2.5 py-1.5 rounded-lg bg-indigo-500/25 hover:bg-indigo-500/35 border border-indigo-400/40 text-indigo-100 text-[10px] font-bold cursor-pointer"
+                    >
+                      {lang === 'ar' ? 'تقسيم لطابور منفصل' : 'Split to Batch Queue'}
+                    </button>
+                  )}
+                </div>
+              )}
+            </div>
+          )}
+
           {/* Real Render Progress */}
           {isRendering && (
             <div className="rounded-xl border border-[#D4A853]/30 bg-[#171C26] p-4 space-y-2.5">
@@ -2589,6 +2898,39 @@ export const VideoStudio: React.FC<VideoStudioProps> = ({
       {/* Right Studio Customization Inspector */}
       <div className="xl:col-span-5 min-w-0">
         <div className="rounded-2xl border border-white/10 bg-[#12151C] overflow-hidden min-w-0">
+          {/* 1-Click Multi-Channel Brand Kit Switcher */}
+          {brandPresets.length > 0 && (
+            <div className="px-3 py-2 border-b border-white/8 bg-[#0B0D11]/90 flex items-center gap-2 overflow-x-auto">
+              <span className="text-[10px] font-bold text-[#D4A853] whitespace-nowrap shrink-0 flex items-center gap-1">
+                <Bookmark className="w-3 h-3" />
+                <span>{lang === 'ar' ? 'هويات القناة:' : 'Brand Kits:'}</span>
+              </span>
+              {brandPresets.map((bp) => {
+                const isActiveKit = settings.activeBrandPresetId === bp.id;
+                return (
+                  <button
+                    key={bp.id}
+                    type="button"
+                    onClick={() =>
+                      onSettingsChange({
+                        ...settings,
+                        ...bp.settings,
+                        activeBrandPresetId: bp.id,
+                      })
+                    }
+                    className={`px-2.5 py-1 rounded-md text-[10px] font-semibold whitespace-nowrap shrink-0 cursor-pointer border transition-colors ${
+                      isActiveKit
+                        ? 'bg-[#D4A853] border-[#D4A853] text-[#0B0D11] font-bold'
+                        : 'bg-[#141821] border-white/10 text-gray-300 hover:border-[#D4A853]/50'
+                    }`}
+                  >
+                    {bp.name}
+                  </button>
+                );
+              })}
+            </div>
+          )}
+
           {/* Segmented Studio Tabs */}
           <div className="grid grid-cols-5 border-b border-white/8 bg-[#0E1117]">
             {(
@@ -2677,34 +3019,59 @@ export const VideoStudio: React.FC<VideoStudioProps> = ({
             {/* TAB 2: GAME, PLAYLIST & STOCKFISH */}
             {activeTab === 'game' && (
               <div className="space-y-4">
-                {/* Multi-Game Video Playlist Manager */}
-                <div className="rounded-xl border border-[#D4A853]/35 bg-gradient-to-br from-[#D4A853]/10 to-[#0E1117] p-3.5 space-y-3">
-                  <div className="flex items-center justify-between gap-2">
+                {/* Multi-Game Tournament & Multitasking Control Deck */}
+                <div className="rounded-xl border border-[#D4A853]/35 bg-gradient-to-br from-[#D4A853]/12 to-[#0E1117] p-3.5 space-y-3">
+                  <div className="flex flex-wrap items-center justify-between gap-2">
                     <div className="flex items-center gap-2 text-xs font-bold text-white">
-                      <Layers className="w-4 h-4 text-[#D4A853]" />
-                      <span>{t.studio.playlistTitle}</span>
+                      <Trophy className="w-4 h-4 text-[#D4A853]" />
+                      <span>
+                        {lang === 'ar'
+                          ? 'مدير البطولة والسلسلة المتكامل'
+                          : 'Tournament & Multi-Game Director'}
+                      </span>
                     </div>
-                    <span className="text-[11px] font-mono text-[#D4A853] font-bold">
-                      {settings.playlist?.length || 0} {lang === 'ar' ? 'مباريات' : 'Games'}
-                    </span>
+                    <div className="flex items-center gap-2">
+                      {timeline.finalStandings.length > 0 && (settings.playlist?.length || 0) > 1 && (
+                        <span className="px-2 py-0.5 rounded bg-[#D4A853]/20 text-[#FDE68A] text-[10px] font-mono font-bold">
+                          ★ {timeline.finalStandings[0].name.split(',')[0].slice(0, 14)} ({timeline.finalStandings[0].points})
+                        </span>
+                      )}
+                      <span className="text-[11px] font-mono text-[#D4A853] font-bold">
+                        {settings.playlist?.length || 0} {lang === 'ar' ? 'مباريات' : 'Games'}
+                      </span>
+                    </div>
                   </div>
 
-                  <div className="grid grid-cols-2 gap-2">
+                  <div className="grid grid-cols-3 gap-1.5">
                     <button
                       type="button"
                       disabled={game.moves.length === 0}
                       onClick={() => addGameToPlaylist(game)}
-                      className="inline-flex items-center justify-center gap-1.5 px-2.5 py-2 rounded-lg bg-white/10 hover:bg-white/16 text-white text-[11px] font-semibold cursor-pointer disabled:opacity-45"
+                      className="inline-flex items-center justify-center gap-1 px-2 py-2 rounded-lg bg-white/10 hover:bg-white/16 text-white text-[10px] font-semibold cursor-pointer disabled:opacity-45"
                     >
-                      <Plus className="w-3.5 h-3.5 text-[#D4A853]" />
+                      <Plus className="w-3 h-3 text-[#D4A853]" />
                       <span className="truncate">{t.studio.playlistAddCurrent}</span>
                     </button>
+                    <label className="inline-flex items-center justify-center gap-1 px-2 py-2 rounded-lg bg-white/10 hover:bg-white/16 text-white text-[10px] font-semibold cursor-pointer">
+                      <Upload className="w-3 h-3 text-emerald-400" />
+                      <span className="truncate">{lang === 'ar' ? 'رفع PGN بطولة' : 'Upload Multi PGN'}</span>
+                      <input
+                        type="file"
+                        accept=".pgn,.txt"
+                        className="hidden"
+                        onChange={(e) => {
+                          const f = e.target.files?.[0];
+                          if (f) void handleMultiPgnPlaylistUpload(f);
+                          e.target.value = '';
+                        }}
+                      />
+                    </label>
                     <button
                       type="button"
                       onClick={handleLoadThreeTrapsPack}
-                      className="inline-flex items-center justify-center gap-1.5 px-2.5 py-2 rounded-lg bg-[#D4A853] hover:bg-[#E2BA6A] text-[#0B0D11] text-[11px] font-bold cursor-pointer"
+                      className="inline-flex items-center justify-center gap-1 px-2 py-2 rounded-lg bg-[#D4A853] hover:bg-[#E2BA6A] text-[#0B0D11] text-[10px] font-bold cursor-pointer"
                     >
-                      <Flame className="w-3.5 h-3.5" />
+                      <Flame className="w-3 h-3" />
                       <span className="truncate">{t.studio.playlistAddTraps}</span>
                     </button>
                   </div>
@@ -2738,10 +3105,41 @@ export const VideoStudio: React.FC<VideoStudioProps> = ({
                       {t.studio.playlistEmptyHint}
                     </p>
                   ) : (
-                    <div className="space-y-2">
-                      <div className="space-y-1.5 max-h-44 overflow-y-auto pr-0.5">
+                    <div className="space-y-2.5">
+                      {/* Sort & Quick Multitask Batch Tools */}
+                      <div className="flex flex-wrap items-center justify-between gap-1.5">
+                        <div className="flex flex-wrap gap-1">
+                          {(
+                            [
+                              ['order', lang === 'ar' ? 'الترتيب الأصلي' : 'Round Order'],
+                              ['drama', lang === 'ar' ? 'الأكثر إثارة 🔥' : 'Most Dramatic 🔥'],
+                              ['decisive', lang === 'ar' ? 'الحاسمة أولاً' : 'Decisive First'],
+                            ] as const
+                          ).map(([sVal, sLab]) => (
+                            <button
+                              key={sVal}
+                              type="button"
+                              onClick={() => handleSortPlaylist(sVal)}
+                              className={`px-2 py-1 rounded text-[10px] font-semibold cursor-pointer ${
+                                playlistSortMode === sVal
+                                  ? 'bg-[#D4A853]/25 border border-[#D4A853] text-[#FDE68A]'
+                                  : 'bg-[#0B0D11] border border-white/10 text-gray-300 hover:border-white/25'
+                              }`}
+                            >
+                              {sLab}
+                            </button>
+                          ))}
+                        </div>
+                        <span className="text-[10px] font-mono text-gray-400">
+                          ⏱ {timeline.totalDuration.toFixed(0)}s
+                        </span>
+                      </div>
+
+                      {/* Games List with per-item Climax Trim & Jump */}
+                      <div className="space-y-1.5 max-h-48 overflow-y-auto pr-0.5">
                         {settings.playlist.map((item, idx) => {
                           const chInfo = timeline.chapters[idx];
+                          const isTrimmed = item.clipStartPly !== undefined || item.clipEndPly !== undefined;
                           return (
                             <div
                               key={item.id}
@@ -2760,6 +3158,22 @@ export const VideoStudio: React.FC<VideoStudioProps> = ({
                                 className="flex-1 min-w-0 text-start truncate text-gray-200 hover:text-white font-medium cursor-pointer"
                               >
                                 {item.title}
+                              </button>
+                              <button
+                                type="button"
+                                onClick={() => togglePlaylistItemTrim(idx)}
+                                className={`px-1.5 py-0.5 rounded text-[9px] font-mono font-bold cursor-pointer shrink-0 ${
+                                  isTrimmed
+                                    ? 'bg-emerald-500/20 text-emerald-300 border border-emerald-500/35'
+                                    : 'bg-white/6 text-gray-400 hover:text-white'
+                                }`}
+                                title={lang === 'ar' ? 'تبديل بين الذروة وكل النقلات' : 'Toggle Climax vs Full Game'}
+                              >
+                                {isTrimmed
+                                  ? `${item.clipStartPly ?? 1}–${item.clipEndPly ?? item.game.moves.length}`
+                                  : lang === 'ar'
+                                  ? 'كامل'
+                                  : 'Full'}
                               </button>
                               <span className="text-[10px] font-mono text-gray-400 shrink-0">
                                 {item.game.result}
@@ -2795,38 +3209,232 @@ export const VideoStudio: React.FC<VideoStudioProps> = ({
                         })}
                       </div>
 
-                      <div className="flex items-center justify-between gap-3 pt-1">
-                        <div className="flex-1">
-                          <div className="flex justify-between text-[10px] text-gray-300 mb-0.5">
-                            <span>{t.studio.playlistChapterDuration}</span>
-                            <span className="font-mono text-[#D4A853]">
-                              {(settings.chapterDurationSec ?? 2.2).toFixed(1)}s
-                            </span>
-                          </div>
+                      {/* Post-Game Result & Standings Card Controls */}
+                      <div className="rounded-lg bg-[#0B0D11]/90 border border-white/10 p-2.5 space-y-2.5">
+                        <label className="flex items-center justify-between gap-2 text-[11px] font-semibold text-gray-200 cursor-pointer">
+                          <span>
+                            {lang === 'ar'
+                              ? '📊 عرض النتائج والترتيب التلقائي بعد كل مباراة'
+                              : '📊 Show Result & Live Standings After Each Game'}
+                          </span>
                           <input
-                            type="range"
-                            min={0.8}
-                            max={4.5}
-                            step={0.2}
-                            value={settings.chapterDurationSec ?? 2.2}
+                            type="checkbox"
+                            checked={settings.showTournamentStandings !== false}
                             onChange={(e) =>
                               onSettingsChange({
                                 ...settings,
-                                chapterDurationSec: Number(e.target.value),
+                                showTournamentStandings: e.target.checked,
                               })
                             }
-                            className="w-full accent-[#D4A853]"
+                            className="accent-[#D4A853]"
                           />
+                        </label>
+
+                        <label className="flex items-center justify-between gap-2 text-[11px] font-medium text-gray-300 cursor-pointer">
+                          <span>
+                            {lang === 'ar'
+                              ? '📍 شريط الترتيب المصغر أثناء عرض المباريات'
+                              : '📍 Live Mini Scoreboard HUD During Play'}
+                          </span>
+                          <input
+                            type="checkbox"
+                            checked={settings.showLiveTournamentHud !== false}
+                            onChange={(e) =>
+                              onSettingsChange({
+                                ...settings,
+                                showLiveTournamentHud: e.target.checked,
+                              })
+                            }
+                            className="accent-[#D4A853]"
+                          />
+                        </label>
+
+                        {settings.showTournamentStandings !== false && (
+                          <div className="grid grid-cols-3 gap-1">
+                            {(
+                              [
+                                ['auto', lang === 'ar' ? 'تلقائي' : 'Auto'],
+                                ['match_duel', lang === 'ar' ? 'مواجهة ثنائية' : '2-Player Duel'],
+                                ['leaderboard', lang === 'ar' ? 'جدول الترتيب' : 'Leaderboard'],
+                              ] as const
+                            ).map(([mVal, mLab]) => (
+                              <button
+                                key={mVal}
+                                type="button"
+                                onClick={() =>
+                                  onSettingsChange({ ...settings, tournamentStandingsMode: mVal })
+                                }
+                                className={`py-1 px-1.5 rounded text-[10px] font-semibold cursor-pointer ${
+                                  (settings.tournamentStandingsMode || 'auto') === mVal
+                                    ? 'bg-[#D4A853] text-[#0B0D11] font-bold'
+                                    : 'bg-white/6 text-gray-300 hover:bg-white/12'
+                                }`}
+                              >
+                                {mLab}
+                              </button>
+                            ))}
+                          </div>
+                        )}
+
+                        {timeline.finalStandings.length > 0 && (
+                          <div className="rounded-lg bg-[#12151C] border border-white/8 p-2 space-y-1">
+                            <span className="block text-[10px] font-bold text-[#D4A853]">
+                              {lang === 'ar' ? 'الترتيب المباشر المتوقع:' : 'Live Tournament Standings:'}
+                            </span>
+                            {timeline.finalStandings.slice(0, 4).map((row, rIdx) => (
+                              <div
+                                key={row.key}
+                                className="flex items-center justify-between gap-2 text-[10px] text-gray-200"
+                              >
+                                <span className="truncate">
+                                  {rIdx === 0 ? '★ ' : `${rIdx + 1}. `}
+                                  {row.name.split(',')[0]}
+                                </span>
+                                <span className="font-mono text-gray-400 shrink-0">
+                                  {row.wins}W-{row.draws}D-{row.losses}L ·{' '}
+                                  <strong className="text-[#D4A853]">{row.points}</strong>
+                                </span>
+                              </div>
+                            ))}
+                          </div>
+                        )}
+
+                        <div className="grid grid-cols-2 gap-3">
+                          <div>
+                            <div className="flex justify-between text-[10px] text-gray-300 mb-0.5">
+                              <span>{lang === 'ar' ? 'مدة بطاقة النتائج' : 'Result Card'}</span>
+                              <span className="font-mono text-[#D4A853]">
+                                {(settings.postGameResultDurationSec ?? 2.8).toFixed(1)}s
+                              </span>
+                            </div>
+                            <input
+                              type="range"
+                              min={1.0}
+                              max={6.0}
+                              step={0.2}
+                              value={settings.postGameResultDurationSec ?? 2.8}
+                              onChange={(e) =>
+                                onSettingsChange({
+                                  ...settings,
+                                  postGameResultDurationSec: Number(e.target.value),
+                                })
+                              }
+                              className="w-full accent-[#D4A853]"
+                            />
+                          </div>
+                          <div>
+                            <div className="flex justify-between text-[10px] text-gray-300 mb-0.5">
+                              <span>{lang === 'ar' ? 'بطاقة المباراة التالية' : 'Next Slate'}</span>
+                              <span className="font-mono text-[#D4A853]">
+                                {(settings.chapterDurationSec ?? 1.0).toFixed(1)}s
+                              </span>
+                            </div>
+                            <input
+                              type="range"
+                              min={0}
+                              max={4.5}
+                              step={0.2}
+                              value={settings.chapterDurationSec ?? 1.0}
+                              onChange={(e) =>
+                                onSettingsChange({
+                                  ...settings,
+                                  chapterDurationSec: Number(e.target.value),
+                                })
+                              }
+                              className="w-full accent-[#D4A853]"
+                            />
+                          </div>
                         </div>
+
+                        {/* Tournament Pacing Modes */}
+                        <div className="space-y-1">
+                          <span className="block text-[10px] text-gray-400">
+                            {lang === 'ar' ? 'إيقاع عرض المباريات:' : 'Tournament Pacing:'}
+                          </span>
+                          <div className="grid grid-cols-3 gap-1">
+                            {(
+                              [
+                                ['full', lang === 'ar' ? 'كل النقلات' : 'Full Tempo'],
+                                ['fast_opening', lang === 'ar' ? 'تسريع الافتتاح ⏩' : 'Fast Opening ⏩'],
+                                ['climax', lang === 'ar' ? 'ذروة كل مباراة ✂️' : 'Climax Cut ✂️'],
+                              ] as const
+                            ).map(([pVal, pLab]) => (
+                              <button
+                                key={pVal}
+                                type="button"
+                                onClick={() => {
+                                  if (pVal === 'climax') {
+                                    handleTrimAllPlaylistToClimax();
+                                  } else {
+                                    onSettingsChange({ ...settings, tournamentPacingMode: pVal });
+                                  }
+                                }}
+                                className={`py-1.5 px-1.5 rounded text-[10px] font-semibold cursor-pointer ${
+                                  (settings.tournamentPacingMode || 'full') === pVal
+                                    ? 'bg-emerald-500/25 border border-emerald-400/60 text-emerald-200 font-bold'
+                                    : 'bg-white/6 text-gray-300 hover:bg-white/12'
+                                }`}
+                              >
+                                {pLab}
+                              </button>
+                            ))}
+                          </div>
+                        </div>
+                      </div>
+
+                      {/* Rich Multitasking Toolbar for Full Tournament */}
+                      <div className="grid grid-cols-2 gap-1.5">
+                        <button
+                          type="button"
+                          onClick={handleTrimAllPlaylistToClimax}
+                          className="inline-flex items-center justify-center gap-1 px-2.5 py-2 rounded-lg bg-emerald-500/15 hover:bg-emerald-500/25 border border-emerald-500/35 text-emerald-200 text-[10px] font-bold cursor-pointer"
+                        >
+                          <Scissors className="w-3 h-3" />
+                          <span>{lang === 'ar' ? 'قص ذروة كل المباريات' : 'Climax All Games'}</span>
+                        </button>
+                        <button
+                          type="button"
+                          onClick={handleRestoreAllPlaylistFull}
+                          className="inline-flex items-center justify-center gap-1 px-2.5 py-2 rounded-lg bg-white/8 hover:bg-white/14 text-gray-200 text-[10px] font-semibold cursor-pointer"
+                        >
+                          <RotateCcw className="w-3 h-3" />
+                          <span>{lang === 'ar' ? 'استعادة كل النقلات' : 'Restore Full Moves'}</span>
+                        </button>
+                        <button
+                          type="button"
+                          disabled={autoDirecting}
+                          onClick={handleAutoDirect}
+                          className="inline-flex items-center justify-center gap-1 px-2.5 py-2 rounded-lg bg-[#D4A853]/20 hover:bg-[#D4A853]/30 border border-[#D4A853]/40 text-[#FDE68A] text-[10px] font-bold cursor-pointer disabled:opacity-50"
+                        >
+                          <Wand2 className={`w-3 h-3 ${autoDirecting ? 'animate-spin' : ''}`} />
+                          <span>
+                            {autoDirecting
+                              ? `${analysisPct}%`
+                              : lang === 'ar'
+                              ? 'تحليل وإخراج البطولة'
+                              : 'Auto-Direct All'}
+                          </span>
+                        </button>
+                        <button
+                          type="button"
+                          onClick={handleSplitPlaylistToBatchQueue}
+                          className="inline-flex items-center justify-center gap-1 px-2.5 py-2 rounded-lg bg-indigo-500/20 hover:bg-indigo-500/30 border border-indigo-500/35 text-indigo-200 text-[10px] font-bold cursor-pointer"
+                        >
+                          <ListOrdered className="w-3 h-3" />
+                          <span>{lang === 'ar' ? 'تحويل لفيديوهات منفصلة' : 'Split to Batch Queue'}</span>
+                        </button>
+                      </div>
+
+                      <div className="flex justify-end">
                         <button
                           type="button"
                           onClick={() => {
                             onSettingsChange({ ...settings, playlist: undefined });
                             setCurrentTime(0);
                           }}
-                          className="px-2.5 py-1.5 rounded-lg bg-red-500/15 hover:bg-red-500/25 text-red-300 text-[10px] font-semibold cursor-pointer shrink-0"
+                          className="px-2.5 py-1 rounded-lg bg-red-500/15 hover:bg-red-500/25 text-red-300 text-[10px] font-semibold cursor-pointer"
                         >
-                          {lang === 'ar' ? 'مسح القائمة' : 'Clear'}
+                          {lang === 'ar' ? 'مسح قائمة البطولة' : 'Clear Playlist'}
                         </button>
                       </div>
                     </div>
@@ -3576,7 +4184,13 @@ export const VideoStudio: React.FC<VideoStudioProps> = ({
                         >
                           <button
                             type="button"
-                            onClick={() => onSettingsChange({ ...settings, ...bp.settings })}
+                            onClick={() =>
+                              onSettingsChange({
+                                ...settings,
+                                ...bp.settings,
+                                activeBrandPresetId: bp.id,
+                              })
+                            }
                             className="text-gray-200 hover:text-[#D4A853] font-semibold cursor-pointer"
                           >
                             {bp.name}
@@ -5618,6 +6232,48 @@ export const VideoStudio: React.FC<VideoStudioProps> = ({
 
                   <p className="text-[11px] text-gray-400 leading-relaxed">{t.studio.aiStoryDesc}</p>
 
+                  {/* Live Voice Backend & Secret Status Banner */}
+                  <div
+                    className={`rounded-lg border px-2.5 py-2 flex items-start justify-between gap-2 text-[11px] ${
+                      !aiServerStatus.reachable
+                        ? 'bg-red-500/12 border-red-400/35 text-red-200'
+                        : !aiServerStatus.configured
+                        ? 'bg-amber-500/12 border-amber-400/35 text-amber-200'
+                        : 'bg-emerald-500/10 border-emerald-500/30 text-emerald-200'
+                    }`}
+                  >
+                    <div className="min-w-0 leading-relaxed">
+                      {!aiServerStatus.reachable ? (
+                        <span>
+                          {lang === 'ar'
+                            ? 'خادم الصوت غير متصل حالياً. اضغط إعادة الفحص أو أعد تشغيل المعاينة (أو استخدم تسجيل المايك ورفع الصوت بالأسفل بدون خادم).'
+                            : 'Voice server is currently unreachable. Click Recheck or restart preview (Mic & Audio upload below work offline).'}
+                        </span>
+                      ) : !aiServerStatus.configured ? (
+                        <span>
+                          {lang === 'ar'
+                            ? 'الخادم متصل، لكن مفتاح GEMINI_API_KEY غير مقروء في البيئة. تأكد من تسمية المفتاح GEMINI_API_KEY في Settings > Secrets ثم حدّث المعاينة.'
+                            : 'Server is online, but GEMINI_API_KEY is not active in the environment. Ensure your secret is named GEMINI_API_KEY in Settings > Secrets, then refresh.'}
+                        </span>
+                      ) : (
+                        <span>
+                          {lang === 'ar'
+                            ? 'خادم الصوت الذكي Gemini AI متصل وجاهز.'
+                            : 'Gemini AI Voice server connected and ready.'}
+                        </span>
+                      )}
+                    </div>
+                    <button
+                      type="button"
+                      disabled={aiServerStatus.checking}
+                      onClick={() => refreshAiStatus()}
+                      className="inline-flex items-center gap-1 px-2 py-1 rounded bg-white/10 hover:bg-white/18 text-[10px] font-semibold text-white shrink-0 cursor-pointer disabled:opacity-50"
+                    >
+                      <RefreshCw className={`w-3 h-3 ${aiServerStatus.checking ? 'animate-spin' : ''}`} />
+                      <span>{lang === 'ar' ? 'فحص' : 'Check'}</span>
+                    </button>
+                  </div>
+
                   {/* Master Voiceover Volume Slider */}
                   <div>
                     <div className="flex justify-between text-[11px] text-gray-300 mb-1">
@@ -5845,6 +6501,10 @@ export const VideoStudio: React.FC<VideoStudioProps> = ({
                       <span>
                         {analyzingStory
                           ? `${t.studio.aiStoryAnalyzing} ${storyProgress}`
+                          : (settings.playlist?.length || 0) > 1
+                          ? lang === 'ar'
+                            ? `تحليل وتقسيم البطولة كاملة (${settings.playlist?.length} مباريات)`
+                            : `Analyze Full Tournament (${settings.playlist?.length} Games)`
                           : t.studio.aiStoryAnalyzeBtn}
                       </span>
                     </button>
@@ -5891,22 +6551,24 @@ export const VideoStudio: React.FC<VideoStudioProps> = ({
                   {settings.storySegments && settings.storySegments.length > 0 && (
                     <div className="space-y-2 max-h-80 overflow-y-auto pr-1 pt-1 border-t border-white/8">
                       {settings.storySegments.map((seg) => {
+                        const chPrefix =
+                          (settings.playlist?.length || 0) > 1 && seg.chapterIndex !== undefined && seg.phase !== 'intro' && seg.phase !== 'outro'
+                            ? `G${seg.chapterIndex + 1} · `
+                            : '';
                         const plyBadge =
                           seg.phase === 'intro'
                             ? lang === 'ar'
                               ? 'المقدمة'
                               : 'Intro'
+                            : seg.phase === 'standings'
+                            ? `${chPrefix}${lang === 'ar' ? 'النتيجة والترتيب' : 'Standings'}`
                             : seg.phase === 'outro'
                             ? lang === 'ar'
                               ? 'الخاتمة'
                               : 'Outro'
                             : seg.startPly === seg.endPly
-                            ? lang === 'ar'
-                              ? `نقلة #${seg.startPly}`
-                              : `Ply #${seg.startPly}`
-                            : lang === 'ar'
-                            ? `نقلات ${seg.startPly}–${seg.endPly}`
-                            : `Plies ${seg.startPly}–${seg.endPly}`;
+                            ? `${chPrefix}${lang === 'ar' ? `نقلة #${seg.startPly}` : `Ply #${seg.startPly}`}`
+                            : `${chPrefix}${lang === 'ar' ? `نقلات ${seg.startPly}–${seg.endPly}` : `Plies ${seg.startPly}–${seg.endPly}`}`;
 
                         const isSegPlaying = playingSegmentId === seg.id;
                         const isSegRecording = recordingTargetKey === `seg:${seg.id}`;
@@ -5914,7 +6576,9 @@ export const VideoStudio: React.FC<VideoStudioProps> = ({
                           <div
                             key={seg.id}
                             className={`p-2.5 rounded-lg border space-y-1.5 ${
-                              seg.phase === 'tactic'
+                              seg.phase === 'standings'
+                                ? 'bg-emerald-500/10 border-emerald-500/35'
+                                : seg.phase === 'tactic'
                                 ? 'bg-[#D4A853]/8 border-[#D4A853]/35'
                                 : 'bg-[#12151C] border-white/8'
                             }`}
@@ -6185,8 +6849,36 @@ export const VideoStudio: React.FC<VideoStudioProps> = ({
                     />
                   </label>
 
-                  {/* Auto Thumbnail Generator */}
+                  {/* Auto Thumbnail Generator Studio Pro */}
                   <div className="pt-2 border-t border-white/8 space-y-2.5">
+                    <div>
+                      <label className="block text-[11px] font-medium text-gray-300 mb-1.5">
+                        {lang === 'ar' ? 'قالب الصورة المصغرة (Thumbnail Studio Pro)' : 'Thumbnail Studio Layout'}
+                      </label>
+                      <div className="grid grid-cols-3 gap-1.5">
+                        {(
+                          [
+                            ['classic_climax', lang === 'ar' ? 'ذروة كلاسيكية' : 'Classic Climax'],
+                            ['shockwave_blunder', lang === 'ar' ? 'صدمة وبلندر ?!' : 'Shockwave ?!'],
+                            ['tournament_trophy', lang === 'ar' ? 'كأس وترتيب ★' : 'Trophy Table ★'],
+                          ] as Array<[ThumbnailPresetId, string]>
+                        ).map(([pVal, pLab]) => (
+                          <button
+                            key={pVal}
+                            type="button"
+                            onClick={() => onSettingsChange({ ...settings, thumbnailPreset: pVal })}
+                            className={`py-1.5 px-2 rounded-lg border text-[10px] font-bold cursor-pointer ${
+                              (settings.thumbnailPreset || 'classic_climax') === pVal
+                                ? 'bg-[#D4A853] border-[#D4A853] text-[#0B0D11]'
+                                : 'bg-[#0B0D11] border-white/10 text-gray-300 hover:border-white/25'
+                            }`}
+                          >
+                            {pLab}
+                          </button>
+                        ))}
+                      </div>
+                    </div>
+
                     <div>
                       <label className="block text-[11px] font-medium text-gray-300 mb-1">
                         {t.studio.thumbnailHeadlineLabel}
@@ -6320,6 +7012,46 @@ export const VideoStudio: React.FC<VideoStudioProps> = ({
                         <span>{t.studio.downloadVttBtn}</span>
                       </button>
                     </div>
+
+                    {youtubeChapters.length > 0 && (
+                      <div className="rounded-lg bg-[#12151C] border border-white/10 p-2.5 space-y-1.5">
+                        <div className="flex items-center justify-between gap-2">
+                          <span className="text-[11px] font-semibold text-gray-200">
+                            {lang === 'ar'
+                              ? `فصول يوتيوب التلقائية (${youtubeChapters.length})`
+                              : `YouTube Chapters (${youtubeChapters.length})`}
+                          </span>
+                          <button
+                            type="button"
+                            onClick={() =>
+                              handleCopyText(
+                                'chapters',
+                                youtubeChapters.map((c) => `${c.timestamp} ${c.label}`).join('\n')
+                              )
+                            }
+                            className="inline-flex items-center gap-1 px-2.5 py-1 rounded bg-[#D4A853]/20 hover:bg-[#D4A853]/30 text-[#FDE68A] text-[10px] font-bold cursor-pointer"
+                          >
+                            {copiedField === 'chapters' ? (
+                              <>
+                                <Check className="w-3 h-3 text-emerald-400" />
+                                <span className="text-emerald-400">{t.studio.copiedText}</span>
+                              </>
+                            ) : (
+                              <>
+                                <Copy className="w-3 h-3" />
+                                <span>{lang === 'ar' ? 'نسخ الفصول' : 'Copy Chapters'}</span>
+                              </>
+                            )}
+                          </button>
+                        </div>
+                        <pre
+                          dir="auto"
+                          className="text-[10px] font-mono text-gray-300 max-h-28 overflow-y-auto whitespace-pre-wrap leading-relaxed"
+                        >
+                          {youtubeChapters.map((c) => `${c.timestamp} ${c.label}`).join('\n')}
+                        </pre>
+                      </div>
+                    )}
 
                     {youtubeSeo && (
                       <div className="space-y-3 pt-2 border-t border-white/8">

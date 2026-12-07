@@ -1,6 +1,7 @@
 import React, { useEffect, useRef, useState } from 'react';
 import {
   Bell,
+  BellRing,
   Clapperboard,
   Cpu,
   FileUp,
@@ -38,11 +39,14 @@ import { TRANSLATIONS } from './i18n/translations';
 import {
   exitNativeApp,
   initAndroidShell,
+  isNativeAndroid,
   registerAndroidBackButton,
   setGlobalHapticsEnabled,
+  setRuntimeApiBaseUrl,
   triggerHaptic,
 } from './services/androidNativeService';
 import { parsePgnOrFen } from './services/chessService';
+import { pickShortsHighlightByDuration } from './services/matchDramaService';
 import { findLocalPlayerPortrait } from './services/playerPortraitService';
 import {
   DEFAULT_APP_SETTINGS,
@@ -67,9 +71,11 @@ import {
 import {
   detectNewMatchAlerts,
   dispatchOsMatchNotification,
+  getNotificationPermissionState,
   loadStoredAlerts,
   registerBackgroundRadarLifecycle,
   registerNativeNotificationTapHandler,
+  requestMatchNotificationPermission,
   saveStoredAlerts,
   syncBackgroundRadarSchedule,
 } from './services/matchRadarService';
@@ -169,6 +175,7 @@ export default function App() {
   const [botCustomStartFen, setBotCustomStartFen] = useState<string | null>(null);
   const [navHistory, setNavHistory] = useState<NavSection[]>([]);
   const [exitToast, setExitToast] = useState(false);
+  const [authToast, setAuthToast] = useState<string | null>(null);
   const lastBackPressRef = useRef<number>(0);
   const bootSyncedUidRef = useRef<string | null>(null);
 
@@ -179,6 +186,12 @@ export default function App() {
   const [activeBannerAlert, setActiveBannerAlert] = useState<MatchAlertItem | null>(null);
   const [radarLoading, setRadarLoading] = useState(false);
   const [autoRecapSignal, setAutoRecapSignal] = useState(0);
+  const [batchQueueSeed, setBatchQueueSeed] = useState<{
+    id: number;
+    games: ParsedGame[];
+    title?: string;
+  } | null>(null);
+  const [notifPermission, setNotifPermission] = useState<'granted' | 'denied' | 'prompt' | 'unsupported'>('prompt');
 
   const latestAppSettingsRef = useRef(appSettings);
   latestAppSettingsRef.current = appSettings;
@@ -187,6 +200,7 @@ export default function App() {
   const latestRadarAlertsRef = useRef(radarAlerts);
   latestRadarAlertsRef.current = radarAlerts;
   const bootRadarScannedRef = useRef(false);
+  const nativeNotifAskedRef = useRef(false);
 
   const lang = appSettings.language;
   const t = TRANSLATIONS[lang];
@@ -196,6 +210,7 @@ export default function App() {
     initAndroidShell().catch(() => {});
     loadAppSettings()
       .then((loaded) => {
+        setRuntimeApiBaseUrl(loaded.cloudServerUrl);
         setAppSettings(loaded);
         setVideoSettings((prev) => ({
           ...prev,
@@ -316,6 +331,9 @@ export default function App() {
   }, [previewProject, mobileMenuOpen, navHistory, nav]);
 
   const handleUpdateAppSettings = (next: AppSettings) => {
+    if (next.cloudServerUrl !== appSettings.cloudServerUrl) {
+      setRuntimeApiBaseUrl(next.cloudServerUrl);
+    }
     setAppSettings(next);
     saveAppSettings(next).catch(() => {});
     if (cloudUser && next.autoCloudSyncOnBoot !== appSettings.autoCloudSyncOnBoot) {
@@ -509,6 +527,26 @@ export default function App() {
     setRadarBellOpen(false);
   };
 
+  const handleEnableNotifications = async () => {
+    const granted = await requestMatchNotificationPermission();
+    const state = await getNotificationPermissionState();
+    setNotifPermission(state);
+    if (granted) {
+      if (appSettings.matchAlertsEnabled === false) {
+        handleUpdateAppSettings({ ...appSettings, matchAlertsEnabled: true });
+      }
+      syncBackgroundRadarSchedule(true, appSettings.language).catch(() => {});
+      const topUnread = latestRadarAlertsRef.current.find((a) => !a.seen) || latestRadarAlertsRef.current[0];
+      if (topUnread) {
+        await dispatchOsMatchNotification(topUnread, appSettings.language, (tappedAlert) => {
+          handleLaunch1ClickRecap(tappedAlert.game, { alertId: tappedAlert.id });
+        });
+      } else {
+        runMatchRadarScan({ suppressFirstRunOsPopups: false }).catch(() => {});
+      }
+    }
+  };
+
   const runMatchRadarScan = async (opts?: { suppressFirstRunOsPopups?: boolean }) => {
     if (radarLoading) return;
     setRadarLoading(true);
@@ -519,7 +557,7 @@ export default function App() {
       const watchAccounts =
         curWatchlist.length > 0
           ? curWatchlist.map((w) => ({ platform: w.platform, username: w.username }))
-          : DEFAULT_GM_WATCHLIST.slice(0, 4).map((d) => ({
+          : DEFAULT_GM_WATCHLIST.map((d) => ({
               platform: d.platform,
               username: d.username,
             }));
@@ -550,12 +588,13 @@ export default function App() {
         });
       }
 
-      if (
-        detected.newAlerts.length > 0 &&
-        !opts?.suppressFirstRunOsPopups &&
-        curSettings.matchAlertsEnabled !== false
-      ) {
-        setActiveBannerAlert(detected.newAlerts[0]);
+      if (curSettings.matchAlertsEnabled !== false) {
+        if (detected.newAlerts.length > 0) {
+          setActiveBannerAlert(detected.newAlerts[0]);
+        } else if (opts?.suppressFirstRunOsPopups === false) {
+          const unreadTop = detected.mergedAlerts.find((a) => !a.seen);
+          if (unreadTop) setActiveBannerAlert(unreadTop);
+        }
       }
     } catch {
       // Ignore offline/network errors cleanly
@@ -564,12 +603,30 @@ export default function App() {
     }
   };
 
-  // Match Radar initial scan + background polling + resume catch-up + PWA/Android schedule
+  // Match Radar initial scan + notification permission check + background polling + resume catch-up
   useEffect(() => {
     if (!settingsLoaded) return;
+
+    getNotificationPermissionState()
+      .then(async (perm) => {
+        setNotifPermission(perm);
+        if (
+          isNativeAndroid() &&
+          perm === 'prompt' &&
+          !nativeNotifAskedRef.current &&
+          appSettings.matchAlertsEnabled !== false
+        ) {
+          nativeNotifAskedRef.current = true;
+          await requestMatchNotificationPermission();
+          const nextPerm = await getNotificationPermissionState();
+          setNotifPermission(nextPerm);
+        }
+      })
+      .catch(() => {});
+
     if (!bootRadarScannedRef.current) {
       bootRadarScannedRef.current = true;
-      runMatchRadarScan({ suppressFirstRunOsPopups: true }).catch(() => {});
+      runMatchRadarScan({ suppressFirstRunOsPopups: false }).catch(() => {});
     }
     const bgEnabled =
       appSettings.matchAlertsEnabled !== false &&
@@ -585,6 +642,7 @@ export default function App() {
     const stopLifecycle =
       appSettings.backgroundRadarSyncEnabled !== false
         ? registerBackgroundRadarLifecycle(() => {
+            getNotificationPermissionState().then(setNotifPermission).catch(() => {});
             runMatchRadarScan({ suppressFirstRunOsPopups: false }).catch(() => {});
           })
         : () => {};
@@ -611,13 +669,23 @@ export default function App() {
     });
   }, []);
 
-  const applyPlaylistToStudio = (games: ParsedGame[], seriesTitle?: string) => {
+  const applyPlaylistToStudio = (
+    games: ParsedGame[],
+    seriesTitle?: string,
+    options?: { climaxOnly?: boolean; pacingMode?: 'full' | 'climax' | 'fast_opening' }
+  ) => {
     if (games.length === 0) return;
     const primary = games[0];
+    const climaxOnly = Boolean(options?.climaxOnly);
+    const resolvedPacing =
+      options?.pacingMode || (climaxOnly ? 'climax' : games.length > 2 ? 'fast_opening' : 'full');
+
     setActiveGame(primary);
     setVideoSettings({
       ...videoSettings,
-      videoTitle: seriesTitle || (games.length > 1 ? `${primary.headers.White} Series (${games.length} Games)` : primary.title),
+      videoTitle:
+        seriesTitle ||
+        (games.length > 1 ? `${primary.headers.White} Series (${games.length} Games)` : primary.title),
       whiteName: primary.headers.White,
       blackName: primary.headers.Black,
       whiteRating: primary.headers.WhiteElo,
@@ -625,12 +693,27 @@ export default function App() {
       tournamentName: primary.headers.Event,
       whiteAvatarUrl: findLocalPlayerPortrait(primary.headers.White)?.imageUrl,
       blackAvatarUrl: findLocalPlayerPortrait(primary.headers.Black)?.imageUrl,
-      playlist: games.map((g, idx) => ({
-        id: `${g.id}_${idx}`,
-        title: g.title,
-        game: g,
-        chapterNote: `${g.headers.Event} · ${g.result}`,
-      })),
+      showTournamentStandings: true,
+      postGameResultDurationSec: videoSettings.postGameResultDurationSec ?? 2.8,
+      tournamentStandingsMode: videoSettings.tournamentStandingsMode ?? 'auto',
+      tournamentPacingMode: resolvedPacing,
+      chapterDurationSec: games.length > 1 ? 1.0 : videoSettings.chapterDurationSec,
+      captionPlacement: 'panel',
+      playlist: games.map((g, idx) => {
+        const clip = climaxOnly
+          ? pickShortsHighlightByDuration(g, 30, videoSettings.moveDurationSec)
+          : null;
+        const roundVal = g.headers.Round && g.headers.Round !== '?' ? g.headers.Round : undefined;
+        return {
+          id: `${g.id}_${idx}`,
+          title: g.title,
+          roundLabel: roundVal,
+          game: g,
+          clipStartPly: clip ? clip.startPly : undefined,
+          clipEndPly: clip ? clip.endPly : undefined,
+          chapterNote: `${g.headers.Event}${roundVal ? ` · R${roundVal}` : ''} · ${g.result}`,
+        };
+      }),
       moveAnnotations: {},
       ...(appSettings.defaultChannelWatermark?.trim()
         ? { channelWatermark: appSettings.defaultChannelWatermark.trim() }
@@ -642,6 +725,13 @@ export default function App() {
         ? { youtubeSubscribeText: appSettings.defaultYoutubeSubscribeText.trim() }
         : {}),
     });
+    setNav('studio');
+  };
+
+  const handleSendGamesToBatchQueue = (games: ParsedGame[], seriesTitle?: string) => {
+    if (games.length === 0) return;
+    setActiveGame(games[0]);
+    setBatchQueueSeed({ id: Date.now(), games, title: seriesTitle });
     setNav('studio');
   };
 
@@ -771,11 +861,29 @@ export default function App() {
   };
 
   const handleSignInGoogle = async () => {
-    try {
-      await signInWithGoogle();
-    } catch (err) {
-      console.error('Google Sign-In failed:', err);
+    const outcome = await signInWithGoogle();
+    if (outcome.user) {
+      setAuthToast(null);
+      return;
     }
+    if (outcome.cancelled) {
+      return;
+    }
+    const curLang = latestAppSettingsRef.current.language;
+    const msg =
+      outcome.errorCode === 'auth/popup-blocked'
+        ? curLang === 'ar'
+          ? 'تم حظر نافذة تسجيل الدخول. يرجى السماح بالنوافذ المنبثقة والمحاولة مجدداً.'
+          : 'Sign-in popup was blocked. Please allow popups and try again.'
+        : outcome.errorCode === 'auth/unauthorized-domain'
+        ? curLang === 'ar'
+          ? 'هذا النطاق غير مصرح به في إعدادات Firebase Auth.'
+          : 'This domain is not authorized for Google Sign-In.'
+        : curLang === 'ar'
+        ? 'تعذّر إكمال تسجيل الدخول بـ Google. حاول مرة أخرى.'
+        : 'Could not complete Google Sign-In. Please try again.';
+    setAuthToast(msg);
+    setTimeout(() => setAuthToast(null), 4500);
   };
 
   const handleSignOutGoogle = async () => {
@@ -923,6 +1031,30 @@ export default function App() {
                         )}
                       </div>
                     </div>
+
+                    {notifPermission !== 'granted' && notifPermission !== 'unsupported' && (
+                      <div className="px-3.5 py-2.5 bg-[#D4A853]/10 border-b border-[#D4A853]/25 flex items-center justify-between gap-2">
+                        <span className="text-[11px] text-[#F3D799] leading-tight">
+                          {notifPermission === 'denied'
+                            ? lang === 'ar'
+                              ? 'إشعارات النظام محظورة من الإعدادات'
+                              : 'System notifications blocked in settings'
+                            : lang === 'ar'
+                            ? 'فعّل إشعارات الجهاز لتصلك المباريات فور انتهائها'
+                            : 'Enable OS notifications for instant match popups'}
+                        </span>
+                        {notifPermission !== 'denied' && (
+                          <button
+                            type="button"
+                            onClick={handleEnableNotifications}
+                            className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg bg-[#D4A853] hover:bg-[#E2BA6A] text-[#0B0D11] text-[10px] font-bold shrink-0 cursor-pointer"
+                          >
+                            <BellRing className="w-3 h-3" />
+                            <span>{lang === 'ar' ? 'تفعيل' : 'Enable'}</span>
+                          </button>
+                        )}
+                      </div>
+                    )}
 
                     <div className="overflow-y-auto p-2.5 space-y-2">
                       {radarAlerts.length === 0 ? (
@@ -1091,6 +1223,8 @@ export default function App() {
               projects={projects}
               recentFinishedGames={recentFinishedGames}
               radarLoading={radarLoading}
+              notifPermission={notifPermission}
+              onEnableNotifications={handleEnableNotifications}
               onRefreshRadar={() => runMatchRadarScan({ suppressFirstRunOsPopups: false })}
               onLaunch1ClickRecap={(item) => handleLaunch1ClickRecap(item)}
               onNavigate={navigateTo}
@@ -1122,6 +1256,8 @@ export default function App() {
               settings={videoSettings}
               appSettings={appSettings}
               autoRecapSignal={autoRecapSignal}
+              batchSeedRequest={batchQueueSeed}
+              onConsumeBatchSeed={() => setBatchQueueSeed(null)}
               onGameChange={setActiveGame}
               onSettingsChange={setVideoSettings}
               onProjectSaved={handleProjectSaved}
@@ -1178,7 +1314,10 @@ export default function App() {
                 setAutoRecapSignal((s) => s + 1);
               }}
               onLoadIntoStudio={(g) => applyGameToStudio(g)}
-              onLoadPlaylistIntoStudio={(games, title) => applyPlaylistToStudio(games, title)}
+              onLoadPlaylistIntoStudio={(games, title, opts) =>
+                applyPlaylistToStudio(games, title, opts)
+              }
+              onSendGamesToBatchQueue={handleSendGamesToBatchQueue}
               onLoadIntoAnalyzer={(g) => {
                 setActiveGame(g);
                 navigateTo('analyze');
@@ -1345,6 +1484,13 @@ export default function App() {
       {exitToast && (
         <div className="fixed bottom-20 left-1/2 -translate-x-1/2 z-50 px-4 py-2 rounded-full bg-[#181C26] border border-white/15 text-xs font-medium text-white shadow-xl">
           {lang === 'ar' ? 'اضغط مرة أخرى للخروج من التطبيق' : 'Press back again to exit'}
+        </div>
+      )}
+
+      {/* Auth Feedback Toast */}
+      {authToast && (
+        <div className="fixed bottom-20 left-1/2 -translate-x-1/2 z-50 max-w-sm px-4 py-2.5 rounded-xl bg-[#181C26] border border-[#D4A853]/40 text-xs font-medium text-[#F3D799] shadow-xl text-center">
+          {authToast}
         </div>
       )}
 

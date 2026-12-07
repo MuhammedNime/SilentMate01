@@ -912,7 +912,7 @@ export async function renderGameAudioBuffer(
         duckWindows.push({ start: startAt, end: startAt + playDur });
         if (anchor.phase === 'intro') hasIntroVoice = true;
         else if (anchor.phase === 'outro') hasOutroVoice = true;
-        else {
+        else if (anchor.phase !== 'standings' && (anchor.chapterIndex ?? 0) === 0) {
           for (let p = anchor.startPly; p <= anchor.endPly; p++) {
             coveredPlies.add(p);
           }
@@ -1032,6 +1032,15 @@ export async function renderGameAudioBuffer(
         scheduleChapterChime(offline, master, tr.startSec + 0.08, settings.sfxVolume * 0.85);
         if (whooshOn) {
           scheduleTransitionWhoosh(offline, master, Math.max(0.01, tr.startSec + 0.02), settings.sfxVolume * 0.9);
+        }
+      }
+    }
+
+    for (const sc of timeline.standingsCards) {
+      if (sc.startSec + 0.1 < timeline.totalDuration) {
+        scheduleChapterChime(offline, master, sc.startSec + 0.06, settings.sfxVolume * 0.78);
+        if (whooshOn) {
+          scheduleTransitionWhoosh(offline, master, Math.max(0.01, sc.startSec + 0.01), settings.sfxVolume * 0.8);
         }
       }
     }

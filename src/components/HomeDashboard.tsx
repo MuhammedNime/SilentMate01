@@ -1,5 +1,6 @@
 import React from 'react';
 import {
+  BellRing,
   Clapperboard,
   Cpu,
   FileUp,
@@ -26,6 +27,8 @@ interface HomeDashboardProps {
   projects: VideoProject[];
   recentFinishedGames?: DiscoveredGameResult[];
   radarLoading?: boolean;
+  notifPermission?: 'granted' | 'denied' | 'prompt' | 'unsupported';
+  onEnableNotifications?: () => void;
   onRefreshRadar?: () => void;
   onLaunch1ClickRecap?: (item: DiscoveredGameResult) => void;
   onNavigate: (section: NavSection) => void;
@@ -41,6 +44,8 @@ export const HomeDashboard: React.FC<HomeDashboardProps> = ({
   projects,
   recentFinishedGames = [],
   radarLoading = false,
+  notifPermission = 'prompt',
+  onEnableNotifications,
   onRefreshRadar,
   onLaunch1ClickRecap,
   onNavigate,
@@ -222,7 +227,17 @@ export const HomeDashboard: React.FC<HomeDashboardProps> = ({
             </div>
           </div>
 
-          <div className="flex items-center gap-2">
+          <div className="flex flex-wrap items-center gap-2">
+            {onEnableNotifications && notifPermission !== 'granted' && notifPermission !== 'unsupported' && (
+              <button
+                type="button"
+                onClick={onEnableNotifications}
+                className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-[#D4A853] hover:bg-[#E2BA6A] text-[#0B0D11] text-xs font-bold cursor-pointer"
+              >
+                <BellRing className="w-3.5 h-3.5" />
+                <span>{lang === 'ar' ? 'تفعيل الإشعارات' : 'Enable Alerts'}</span>
+              </button>
+            )}
             {onRefreshRadar && (
               <button
                 type="button"

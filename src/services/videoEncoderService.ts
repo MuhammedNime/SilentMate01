@@ -46,6 +46,64 @@ async function acquireScreenWakeLock(): Promise<{ release: () => Promise<void> }
   return null;
 }
 
+export interface VideoRenderEstimate {
+  durationSec: number;
+  totalFrames: number;
+  estimatedSizeMb: number;
+  estimatedPeakRamMb: number;
+  riskLevel: 'low' | 'medium' | 'high';
+  warningsAr: string[];
+  warningsEn: string[];
+}
+
+export function estimateVideoRenderMetrics(
+  game: ParsedGame,
+  settings: VideoSettings
+): VideoRenderEstimate {
+  const { width, height } = getOutputDimensions(settings.resolution, settings.aspectRatio);
+  const timeline = computeTimeline(game, settings);
+  const fps = Math.max(24, settings.fps || 30);
+  const durationSec = Math.max(0.5, timeline.totalDuration);
+  const totalFrames = Math.max(1, Math.ceil(durationSec * fps));
+  const targetVideoBps = computeTargetVideoBitrate(width, settings.exportQuality);
+  const totalBps = targetVideoBps + 128_000;
+  const estimatedSizeMb = Number(((totalBps * durationSec) / 8 / (1024 * 1024)).toFixed(1));
+
+  // Audio PCM stereo float buffer (~44.1kHz * 2ch * 4B/sample) + frame pixel buffer + compressed muxer buffer
+  const audioBufferMb = (durationSec * 44100 * 8) / (1024 * 1024);
+  const frameBufferMb = (width * height * 4 * (isNativeAndroid() ? 4 : 7)) / (1024 * 1024);
+  const estimatedPeakRamMb = Math.round(45 + audioBufferMb * 1.45 + frameBufferMb + estimatedSizeMb * 1.25);
+
+  const warningsAr: string[] = [];
+  const warningsEn: string[] = [];
+  let riskLevel: 'low' | 'medium' | 'high' = 'low';
+
+  const onAndroid = isNativeAndroid();
+  if ((onAndroid && (durationSec > 240 || estimatedPeakRamMb > 250)) || durationSec > 600 || estimatedPeakRamMb > 650) {
+    riskLevel = 'high';
+    warningsAr.push(
+      'المدة أو الذاكرة المقدرة مرتفعة لهذا التصدير. لتجنب التوقف على الهاتف، فعّل 720p + تسريع الافتتاح أو قسّم البطولة لطابور منفصل.'
+    );
+    warningsEn.push(
+      'Long duration or high peak RAM detected. Switch to 720p + Fast Opening or split into Batch Queue for smooth mobile export.'
+    );
+  } else if ((onAndroid && (durationSec > 140 || estimatedPeakRamMb > 165)) || durationSec > 340 || estimatedPeakRamMb > 400) {
+    riskLevel = 'medium';
+    warningsAr.push('فيديو متوسط-طويل: يُفضّل إبقاء الشاشة مفتوحة وعدم تبديل التطبيقات أثناء التصدير.');
+    warningsEn.push('Medium-long export: keep the app open in foreground while rendering.');
+  }
+
+  return {
+    durationSec,
+    totalFrames,
+    estimatedSizeMb,
+    estimatedPeakRamMb,
+    riskLevel,
+    warningsAr,
+    warningsEn,
+  };
+}
+
 function computeTargetVideoBitrate(width: number, quality?: 'fast' | 'standard' | 'high'): number {
   const base = width >= 1920 ? 4_600_000 : isNativeAndroid() ? 2_200_000 : 2_800_000;
   const mult = quality === 'high' ? 1.5 : quality === 'fast' ? 0.72 : 1;
@@ -698,7 +756,7 @@ async function encodeWithWebCodecs(
     }
 
     const frameDurationUs = Math.round(1_000_000 / fps);
-    const maxVideoQueue = isNativeAndroid() ? 3 : 6;
+    const maxVideoQueue = isNativeAndroid() ? 2 : 5;
     let lastYieldAt = performance.now();
     let lastProgressAt = performance.now();
 
@@ -730,8 +788,11 @@ async function encodeWithWebCodecs(
         lastProgressAt = now;
       }
 
-      // Guarantee frequent main-thread breathing room so touch/Cancel never freeze on Android WebView
-      if (now - lastYieldAt >= 14 || frameIdx % 2 === 1) {
+      // Guarantee frequent main-thread breathing room + periodic GC slice on long tournament exports
+      if (frameIdx > 0 && frameIdx % 60 === 0) {
+        await yieldToUi(1);
+        lastYieldAt = performance.now();
+      } else if (now - lastYieldAt >= 14 || frameIdx % 2 === 1) {
         await yieldToUi(0);
         lastYieldAt = performance.now();
       }

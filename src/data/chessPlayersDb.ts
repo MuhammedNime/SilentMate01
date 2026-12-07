@@ -399,9 +399,12 @@ export const CHESS_PLAYERS_DB: ChessPlayerPortraitEntry[] = [
       "Sindarov",
       "سنداروف",
       "سينداروف",
+      "سمداروف",
+      "سمنداروف",
       "جافوخير سنداروف",
       "J. Sindarov",
-      "جافوخر سنداروف"
+      "جافوخر سنداروف",
+      "Javokhir_Sindarov"
     ]
   },
   {
@@ -4787,8 +4790,11 @@ export const CHESS_PLAYERS_DB: ChessPlayerPortraitEntry[] = [
       "نوديربيك عبد الستاروف",
       "عبد الستاروف",
       "عبدالستاروف",
+      "عبدالساتوروف",
+      "عبد الساتوروف",
       "Abdusattorov",
-      "ChessWarrior7197"
+      "ChessWarrior7197",
+      "NodirbekAbdusattorov"
     ]
   },
   {
@@ -4832,6 +4838,9 @@ export const CHESS_PLAYERS_DB: ChessPlayerPortraitEntry[] = [
       "أرجون إريجايسي",
       "أرجون إيريغايسي",
       "إيريغايسي",
+      "إريغايسي",
+      "اريغايسي",
+      "أرجون",
       "Erigaisi",
       "Erigaisi Arjun"
     ]
